@@ -3,7 +3,7 @@
 What changed in each version of Ramify, newest first. Downloads are on the
 [Releases page](https://github.com/MohsinGito/Ramify/releases).
 
-## Next
+## 0.2.0
 
 - If you're signed in with the GitHub CLI, Ramify signs you in to GitHub by itself when it starts.
 - Fetch, pull, push and clone show their progress, so big downloads no longer look stuck.
