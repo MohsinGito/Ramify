@@ -42,7 +42,7 @@
     "vite": "^8.4.2",
     "zustand": "^5.1.0"
   },
-  "desktopName": "ramify.desktop",
+  "desktopName": "io.github.MohsinGito.Ramify.desktop",
   "dependencies": {
     "electron-updater": "^6.8.11"
   },

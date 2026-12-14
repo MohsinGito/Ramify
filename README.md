@@ -1,8 +1,9 @@
 <p align="center">
-  <img src="resources/icon.png" width="96" alt="Ramify" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/wordmark-dark.png" />
+    <img src="docs/media/wordmark-light.png" width="360" alt="Ramify" />
+  </picture>
 </p>
-
-<h1 align="center">Ramify</h1>
 
 <p align="center">
   A fast, modern Git &amp; GitHub desktop client with a Rust core.<br/>
@@ -10,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/history.png" alt="Ramify history view with commit graph" />
+  <img src="docs/media/history.png" alt="Ramify history view with commit graph" />
 </p>
 
 ## Features

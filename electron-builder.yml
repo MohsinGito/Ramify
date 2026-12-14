@@ -1,5 +1,5 @@
 # https://www.electron.build/configuration
-appId: gg.ramify.app
+appId: io.github.MohsinGito.Ramify
 productName: Ramify
 copyright: Copyright © 2026 MohsinGito
 directories:
@@ -17,6 +17,9 @@ artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 extraResources:
   - from: native/ramify-core.node
     to: native/ramify-core.node
+  # Window/About icon at runtime (see src/main/branding.ts).
+  - from: resources/icon.png
+    to: icon.png
 
 # Update feed for electron-updater: the newest release of this GitHub repo, which the Release
 # workflow publishes. Installed apps keep this owner and repo forever; GitHub redirects a renamed or
@@ -31,24 +34,37 @@ mac:
   target: [dmg, zip]
   category: public.app-category.developer-tools
   icon: resources/icon.png
+dmg:
+  background: resources/background.png
+  window: { width: 660, height: 400 }
+  contents:
+    - { x: 150, y: 200 }
+    - { x: 520, y: 200, type: link, path: /Applications }
 win:
   target: [nsis]
-  icon: resources/icon.png
+  icon: resources/icon.ico
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
+  installerSidebar: resources/installerSidebar.bmp
+  uninstallerSidebar: resources/installerSidebar.bmp
+  shortcutName: Ramify
 linux:
   # AppImage updates itself in place; .deb and .rpm updates install through pkexec.
   target: [AppImage, deb, rpm]
   category: Development
-  icon: resources/icon.png
+  # One PNG per size (resources/icons/NxN.png), from scripts/build-icons.sh.
+  icon: resources/icons
   executableName: ramify
   maintainer: MohsinGito <MohsinGito@users.noreply.github.com>
   syncDesktopName: true
   synopsis: Git & GitHub desktop client
+  # StartupWMClass comes from desktopName in package.json (io.github.MohsinGito.Ramify), which is
+  # also the app_id Electron gives the window, so docks match the window to this entry and its icon.
   desktop:
     entry:
-      StartupWMClass: Ramify
       Keywords: git;github;vcs;version control;
 deb:
   depends: [git]

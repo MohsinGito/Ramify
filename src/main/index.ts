@@ -7,6 +7,7 @@ import { loadCore } from './native'
 import { getSettings, setSettings, getToken, setToken } from './settings'
 import { watchRepo } from './watcher'
 import { startAutoUpdates } from './updater'
+import { applyBranding, applyIdentity, iconPath } from './branding'
 
 let win: BrowserWindow | null = null
 
@@ -20,7 +21,7 @@ function createWindow() {
     title: 'Ramify',
     backgroundColor: '#0b0d12',
     autoHideMenuBar: true,
-    icon: join(app.getAppPath(), 'resources', 'icon.png'),
+    icon: iconPath(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -144,7 +145,7 @@ function registerIpc() {
   ipcMain.handle('repo:watch', (e, p: string | null) => watchRepo(p, e.sender))
 }
 
-app.setName('Ramify')
+applyIdentity()
 if (process.env.RAMIFY_USER_DATA) app.setPath('userData', process.env.RAMIFY_USER_DATA)
 if (!app.requestSingleInstanceLock()) {
   app.quit()
@@ -155,6 +156,7 @@ if (!app.requestSingleInstanceLock()) {
   })
   app.whenReady().then(() => {
     nativeTheme.themeSource = getSettings().theme
+    applyBranding()
     registerIpc()
     createWindow()
     startAutoUpdates()
