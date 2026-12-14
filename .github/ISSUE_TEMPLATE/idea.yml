@@ -1,0 +1,17 @@
+name: Idea
+description: Something Ramify should do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What do you want?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why? What were you trying to do?
+      description: The repository or task you were working on when you wanted this.
+    validations:
+      required: true
