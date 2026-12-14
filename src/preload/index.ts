@@ -1,0 +1,46 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { RamifyBridge, UpdateState } from '@shared/types'
+
+const api: RamifyBridge = {
+  invoke: (cmd, args) => ipcRenderer.invoke('core:invoke', cmd, args).catch((e: Error) => {
+    // Strip Electron's "Error invoking remote method ..." prefix so users see the real message.
+    throw new Error(String(e?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+  }),
+  coreVersion: () => ipcRenderer.invoke('core:version'),
+  pickFolder: (title) => ipcRenderer.invoke('dialog:folder', title),
+  openExternal: (url) => ipcRenderer.invoke('shell:external', url),
+  openPath: (p) => ipcRenderer.invoke('shell:openPath', p),
+  showInFolder: (p) => ipcRenderer.invoke('shell:showInFolder', p),
+  openInEditor: (p) => ipcRenderer.invoke('shell:editor', p),
+  openTerminal: (p) => ipcRenderer.invoke('shell:terminal', p),
+  homeDir: () => ipcRenderer.invoke('os:home'),
+  settings: {
+    get: () => ipcRenderer.invoke('settings:get'),
+    set: (patch) => ipcRenderer.invoke('settings:set', patch)
+  },
+  auth: {
+    getToken: () => ipcRenderer.invoke('auth:get'),
+    setToken: (t) => ipcRenderer.invoke('auth:set', t),
+    ghCliToken: () => ipcRenderer.invoke('auth:ghcli')
+  },
+  update: {
+    get: () => ipcRenderer.invoke('update:get'),
+    download: () => ipcRenderer.invoke('update:download'),
+    install: () => ipcRenderer.invoke('update:install'),
+    on: (listener) => {
+      const handler = (_e: unknown, state: UpdateState) => listener(state)
+      ipcRenderer.on('update:state', handler)
+      return () => ipcRenderer.removeListener('update:state', handler)
+    }
+  },
+  appVersion: process.argv.find((a) => a.startsWith('--ramify-version='))?.slice('--ramify-version='.length) ?? '',
+  watch: (p) => ipcRenderer.invoke('repo:watch', p),
+  onRepoChanged: (cb) => {
+    const listener = () => cb()
+    ipcRenderer.on('repo:changed', listener)
+    return () => ipcRenderer.removeListener('repo:changed', listener)
+  },
+  platform: process.platform
+}
+
+contextBridge.exposeInMainWorld('ramify', api)

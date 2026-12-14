@@ -1,0 +1,52 @@
+{
+  "name": "ramify",
+  "productName": "Ramify",
+  "version": "0.1.0",
+  "description": "A fast, modern Git & GitHub desktop client. Linux-first, cross-platform.",
+  "main": "out/main/index.js",
+  "author": {
+    "name": "MohsinGito",
+    "email": "MohsinGito@users.noreply.github.com"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/MohsinGito/Ramify",
+  "scripts": {
+    "native": "node scripts/build-native.mjs",
+    "native:release": "node scripts/build-native.mjs --release",
+    "dev": "npm run native && electron-vite dev",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "npm run native:release && electron-vite build",
+    "dist": "npm run build && electron-builder --publish never",
+    "dist:linux": "npm run build && electron-builder --linux --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "lint": "cd native && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings",
+    "format": "cd native && cargo fmt",
+    "test": "cd native && cargo test --locked"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "lucide-react": "^1.91.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "zustand": "^5.1.0"
+  },
+  "desktopName": "io.github.MohsinGito.Ramify.desktop",
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
