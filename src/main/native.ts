@@ -4,6 +4,7 @@ import { join } from 'node:path'
 interface Core {
   invoke(cmd: string, args: unknown): Promise<unknown>
   coreVersion(): string
+  progress(): string
 }
 
 let core: Core | null = null

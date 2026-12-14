@@ -1,7 +1,7 @@
 {
   "name": "ramify",
   "productName": "Ramify",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A fast, modern Git & GitHub desktop client. Linux-first, cross-platform.",
   "main": "out/main/index.js",
   "author": {

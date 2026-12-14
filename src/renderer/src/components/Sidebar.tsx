@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AlertTriangle, Download, FolderGit2, FolderOpen, LogIn, Plus, Search, Settings, Trash2, FolderPlus, TerminalSquare } from 'lucide-react'
+import { AlertTriangle, Download, FolderGit2, FolderOpen, LogIn, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Trash2, FolderPlus, TerminalSquare } from 'lucide-react'
 import { useApp } from '../store'
 import { Avatar, IconButton, useContextMenu } from './ui'
 import { Logo } from './Logo'
@@ -9,6 +9,7 @@ import { cx } from '../util'
 export function Sidebar() {
   const { settings, repo, repoError, user, openRepo, addRepo, removeRepo, setModal } = useApp()
   const [q, setQ] = useState('')
+  const [open, setOpen] = useState(false)
   const menu = useContextMenu()
   const repos = useMemo(() => settings.repos.filter((r) => r.toLowerCase().includes(q.toLowerCase())), [settings.repos, q])
 
@@ -17,6 +18,47 @@ export function Sidebar() {
     if (dir) addRepo(dir)
   }
 
+  if (!open)
+    return (
+      <aside className="flex min-w-[52px] shrink-0 flex-col items-center gap-1 border-r border-line bg-panel px-1.5 py-2">
+        <button
+          title="Show repositories"
+          aria-label="Show repositories"
+          onClick={() => setOpen(true)}
+          className="flex h-9 w-9 items-center justify-center rounded-md bg-accent-soft text-accent transition-colors hover:brightness-125"
+        >
+          <PanelLeftOpen size={18} />
+        </button>
+        <div className="my-1 h-px w-6 bg-line" />
+        <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto">
+          {settings.repos.map((path) => {
+            const name = path.split(/[/\\]/).pop() ?? path
+            const active = settings.activeRepo === path
+            return (
+              <button
+                key={path}
+                title={name}
+                onClick={() => openRepo(path)}
+                className={cx(
+                  'flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[12px] font-semibold uppercase transition-colors',
+                  active ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover hover:text-fg'
+                )}
+              >
+                {name.slice(0, 2)}
+              </button>
+            )
+          })}
+        </div>
+        <UpdateButton />
+        <IconButton title={user ? `@${user.login}` : 'Sign in to GitHub'} className="h-9 w-9" onClick={() => setModal({ kind: 'account' })}>
+          {user ? <Avatar name={user.login} url={user.avatar_url} size={22} /> : <LogIn size={16} />}
+        </IconButton>
+        <IconButton title="Settings" className="h-9 w-9" onClick={() => setModal({ kind: 'settings' })}>
+          <Settings size={15} />
+        </IconButton>
+      </aside>
+    )
+
   return (
     <aside className="flex w-[248px] shrink-0 flex-col border-r border-line bg-panel">
       <div className="flex h-12 items-center gap-2 px-3">
@@ -24,6 +66,9 @@ export function Sidebar() {
         <span className="text-[15px] font-semibold tracking-tight">Ramify</span>
         <div className="flex-1" />
         <UpdateButton />
+        <IconButton title="Hide repositories" onClick={() => setOpen(false)}>
+          <PanelLeftClose size={16} />
+        </IconButton>
         <IconButton
           title="Add repository"
           onClick={(e) =>
