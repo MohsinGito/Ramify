@@ -1,0 +1,56 @@
+# https://www.electron.build/configuration
+appId: gg.ramify.app
+productName: Ramify
+copyright: Copyright © 2026 MohsinGito
+directories:
+  output: dist
+  buildResources: resources
+files:
+  - out/**/*
+  - "!out/**/*.map"
+  - package.json
+asar: true
+npmRebuild: false
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+
+# The Rust core (napi addon), built by `npm run native:release` for the runner's platform.
+extraResources:
+  - from: native/ramify-core.node
+    to: native/ramify-core.node
+
+# Update feed for electron-updater: the newest release of this GitHub repo, which the Release
+# workflow publishes. Installed apps keep this owner and repo forever; GitHub redirects a renamed or
+# transferred repo, so don't reuse the old name for another repo.
+publish:
+  provider: github
+  owner: MohsinGito
+  repo: Ramify
+
+mac:
+  # The updater installs from the zip. The dmg is for first-time downloads.
+  target: [dmg, zip]
+  category: public.app-category.developer-tools
+  icon: resources/icon.png
+win:
+  target: [nsis]
+  icon: resources/icon.png
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+linux:
+  # AppImage updates itself in place; .deb and .rpm updates install through pkexec.
+  target: [AppImage, deb, rpm]
+  category: Development
+  icon: resources/icon.png
+  executableName: ramify
+  maintainer: MohsinGito <MohsinGito@users.noreply.github.com>
+  syncDesktopName: true
+  synopsis: Git & GitHub desktop client
+  desktop:
+    entry:
+      StartupWMClass: Ramify
+      Keywords: git;github;vcs;version control;
+deb:
+  depends: [git]
+rpm:
+  depends: [git]

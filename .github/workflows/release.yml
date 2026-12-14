@@ -1,0 +1,157 @@
+name: Release
+
+# Builds the installers on macOS, Windows and Linux and publishes them as a GitHub release, which is
+# also the update feed installed apps check. A merge into main releases the version in
+# package.json, unless that version is already out. Actions → Release → Run workflow does the same
+# by hand for the version you type.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, like 0.2.0 (0.2.0-beta.1 for a beta)"
+        required: true
+        type: string
+  # A change to the release setup builds the installers too; nothing is published.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - electron-builder.yml
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      build: ${{ steps.pick.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: pick
+        env:
+          TYPED: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="${TYPED#v}"
+          if [ -z "$version" ]; then version=$(jq -r .version package.json); fi
+          build=true
+          # A merge into main that doesn't raise the version has nothing new to release.
+          if [ "$GITHUB_EVENT_NAME" = push ] && gh release view "v$version" > /dev/null 2>&1; then
+            echo "v$version is already released, nothing to do."
+            build=false
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build ${{ matrix.os }}
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install Rust (from native/rust-toolchain.toml)
+        working-directory: native
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: Install rpm tooling
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm
+
+      - run: npm ci
+
+      - name: Build (Rust core in release mode, Electron bundles)
+        run: npm run build
+
+      - name: Package the installers
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          # macOS: signed and notarized when these secrets exist (needed for macOS auto-updates).
+          # Without them the Mac build is unsigned. Only on macOS: electron-builder would also try
+          # CSC_LINK on Windows.
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ runner.os == 'macOS' && secrets.MAC_CERT_P12_BASE64 != '' && 'true' || 'false' }}
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CERT_P12_BASE64 || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CERT_PASSWORD || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+        run: npx electron-builder --publish never "--config.extraMetadata.version=$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ramify-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.exe
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.rpm
+            dist/*.blockmap
+            dist/latest*.yml
+
+  publish:
+    name: publish
+    if: github.event_name != 'pull_request'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # For CHANGELOG.md. Before the download: checking out clears the folder.
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+
+      # `gh release create` uploads every file to a draft and publishes it last, so apps only see
+      # the new version once all of it is there. The notes start with the version's entry in
+      # CHANGELOG.md; GitHub adds the merged pull requests below it.
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          version: ${{ needs.version.outputs.version }}
+        run: |
+          flags=()
+          case "$version" in *-*) flags+=(--prerelease) ;; esac
+          # The version's CHANGELOG entry, each wrapped line joined to the one before it: GitHub
+          # shows every line break in release notes.
+          awk -v entry="## $version" '
+            $0 == entry { on = 1; next }
+            /^## / { on = 0 }
+            !on { next }
+            /^ *$/ { flush(); print ""; next }
+            /^(- |#)/ { flush(); text = $0; next }
+            { sub(/^ +/, ""); text = (text == "" ? $0 : text " " $0) }
+            END { flush() }
+            function flush() { if (text != "") print text; text = "" }
+          ' CHANGELOG.md > notes.md
+          gh release create "v$version" installers/* --notes-file notes.md --generate-notes \
+            --title "Ramify $version" --target "$GITHUB_SHA" "${flags[@]}"

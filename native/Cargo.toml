@@ -1,0 +1,27 @@
+[package]
+name = "ramify-core"
+version = "0.1.0"
+edition = "2021"
+description = "Ramify's Rust core: Git and GitHub backend exposed to Electron via Node-API"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "3", default-features = false, features = ["napi8", "async", "serde-json"] }
+napi-derive = "3"
+git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+reqwest = { version = "0.13", features = ["json", "form"] }
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
