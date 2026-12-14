@@ -38,6 +38,8 @@ interface State {
   token: string | null
   user: GhUser | null
   busy: string | null
+  /** Git's progress line for the running operation, e.g. "Receiving objects: 45% (…)". */
+  progress: string
   toasts: Toast[]
   modal: Modal | null
 
@@ -81,6 +83,7 @@ export const useApp = create<State>((set, get) => ({
   token: null,
   user: null,
   busy: null,
+  progress: '',
   toasts: [],
   modal: null,
 
@@ -89,6 +92,9 @@ export const useApp = create<State>((set, get) => ({
     set({ settings, token })
     if (token) {
       github.user(token).then((user) => set({ user })).catch(() => set({ user: null }))
+    } else {
+      // Not signed in yet: use the GitHub CLI login if there is one.
+      window.ramify.auth.ghCliToken().then((t) => (t ? get().signIn(t) : undefined)).catch(() => {})
     }
     if (settings.activeRepo) await get().openRepo(settings.activeRepo)
     set({ ready: true })
@@ -183,7 +189,8 @@ export const useApp = create<State>((set, get) => ({
   dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
   async run(label, fn, okMsg) {
-    set({ busy: label })
+    set({ busy: label, progress: '' })
+    const poll = setInterval(() => window.ramify.progress().then((progress) => { if (get().busy) set({ progress }) }), 250)
     try {
       const r = await fn()
       if (okMsg) get().toast('ok', typeof okMsg === 'function' ? okMsg(r) : okMsg)
@@ -192,7 +199,8 @@ export const useApp = create<State>((set, get) => ({
       get().toast('error', `${label} failed`, errMsg(e))
       return undefined
     } finally {
-      set({ busy: null })
+      clearInterval(poll)
+      set({ busy: null, progress: '' })
       await get().refresh(true)
     }
   },

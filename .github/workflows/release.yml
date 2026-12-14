@@ -89,15 +89,17 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          # macOS: signed and notarized when these secrets exist (needed for macOS auto-updates).
-          # Without them the Mac build is unsigned. Only on macOS: electron-builder would also try
-          # CSC_LINK on Windows.
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ runner.os == 'macOS' && secrets.MAC_CERT_P12_BASE64 != '' && 'true' || 'false' }}
+          # The Mac app is signed with the Developer ID certificate and sent to Apple to check
+          # (notarized), so downloads open without the "can't verify" block. Only on macOS:
+          # electron-builder would also try CSC_LINK on Windows.
           CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CERT_P12_BASE64 || '' }}
           CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CERT_PASSWORD || '' }}
           APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          # electron-builder skips signing on pull requests; sign them too, so a change to the
+          # release setup is tested the way a release runs.
+          CSC_FOR_PULL_REQUEST: "true"
         run: npx electron-builder --publish never "--config.extraMetadata.version=$VERSION"
 
       - uses: actions/upload-artifact@v4

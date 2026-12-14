@@ -88,6 +88,7 @@ function registerIpc() {
 
   ipcMain.handle('core:invoke', (_e, cmd: string, args?: Record<string, unknown>) => core.invoke(cmd, args ?? {}))
   ipcMain.handle('core:version', () => core.coreVersion())
+  ipcMain.handle('core:progress', () => core.progress())
 
   ipcMain.handle('dialog:folder', async (_e, title?: string) => {
     const r = await dialog.showOpenDialog(win!, { title: title ?? 'Choose a folder', properties: ['openDirectory', 'createDirectory'] })

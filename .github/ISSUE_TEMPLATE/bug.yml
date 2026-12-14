@@ -1,0 +1,48 @@
+name: Bug report
+description: Something in Ramify is broken or acts wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, and what Ramify did. A screenshot helps a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Your computer
+      options:
+        - Linux
+        - Windows
+        - macOS
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you installed Ramify
+      options:
+        - AppImage
+        - .rpm
+        - .deb
+        - Windows installer
+        - macOS .dmg
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ramify version
+      description: Settings shows it at the bottom.
+      placeholder: "0.1.0"
+    validations:
+      required: true

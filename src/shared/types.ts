@@ -143,6 +143,8 @@ export type UpdateState =
 export interface RamifyBridge {
   invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>
   coreVersion(): Promise<string>
+  /** The latest progress line of a running fetch, pull, push or clone. */
+  progress(): Promise<string>
   pickFolder(title?: string): Promise<string | null>
   openExternal(url: string): Promise<void>
   openPath(path: string): Promise<void>

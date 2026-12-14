@@ -7,6 +7,7 @@ const api: RamifyBridge = {
     throw new Error(String(e?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
   }),
   coreVersion: () => ipcRenderer.invoke('core:version'),
+  progress: () => ipcRenderer.invoke('core:progress'),
   pickFolder: (title) => ipcRenderer.invoke('dialog:folder', title),
   openExternal: (url) => ipcRenderer.invoke('shell:external', url),
   openPath: (p) => ipcRenderer.invoke('shell:openPath', p),

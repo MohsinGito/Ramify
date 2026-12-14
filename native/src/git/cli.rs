@@ -3,8 +3,22 @@
 //! credential helpers and merge/rebase machinery.
 
 use crate::error::{AppError, Res};
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::{BufReader, Read, Write};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Mutex;
+
+/// The latest progress line of the running fetch, pull, push or clone.
+static PROGRESS: Mutex<String> = Mutex::new(String::new());
+
+pub fn progress() -> String {
+    PROGRESS.lock().map(|p| p.clone()).unwrap_or_default()
+}
+
+fn set_progress(text: &str) {
+    if let Ok(mut p) = PROGRESS.lock() {
+        *p = text.to_string();
+    }
+}
 
 fn base(path: Option<&str>, token: Option<&str>) -> Command {
     let mut cmd = Command::new("git");
@@ -31,27 +45,19 @@ fn base(path: Option<&str>, token: Option<&str>) -> Command {
     cmd
 }
 
-fn run(mut cmd: Command, input: Option<&str>) -> Res<String> {
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    if input.is_some() {
-        cmd.stdin(Stdio::piped());
-    }
-    let mut child = cmd.spawn().map_err(|e| {
+fn spawn(mut cmd: Command) -> Res<Child> {
+    cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             AppError::new("git was not found on your PATH. Install git and restart Ramify.")
         } else {
             AppError::from(e)
         }
-    })?;
-    if let Some(text) = input {
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(text.as_bytes())?;
-        }
-    }
-    let out = child.wait_with_output()?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    if out.status.success() {
+    })
+}
+
+fn finish(status: ExitStatus, stdout: &str, stderr: &str) -> Res<String> {
+    let (stdout, stderr) = (stdout.trim().to_string(), stderr.trim().to_string());
+    if status.success() {
         Ok(if stdout.is_empty() { stderr } else { stdout })
     } else {
         let msg = [stderr, stdout]
@@ -67,22 +73,84 @@ fn run(mut cmd: Command, input: Option<&str>) -> Res<String> {
     }
 }
 
+fn run(mut cmd: Command, input: Option<&str>) -> Res<String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if input.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    let mut child = spawn(cmd)?;
+    if let Some(text) = input {
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(text.as_bytes())?;
+        }
+    }
+    let out = child.wait_with_output()?;
+    finish(
+        out.status,
+        &String::from_utf8_lossy(&out.stdout),
+        &String::from_utf8_lossy(&out.stderr),
+    )
+}
+
+/// Run a network command with `--progress`, publishing each progress line as it
+/// arrives and keeping only the other messages for the result.
+fn run_progress(mut cmd: Command) -> Res<String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    set_progress("");
+    let mut child = spawn(cmd)?;
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut out) = stdout {
+            let _ = out.read_to_string(&mut text);
+        }
+        text
+    });
+    let mut messages = String::new();
+    if let Some(stderr) = child.stderr.take() {
+        let mut line = Vec::new();
+        for byte in BufReader::new(stderr).bytes().chain([Ok(b'\n')]) {
+            let byte = byte?;
+            if byte != b'\r' && byte != b'\n' {
+                line.push(byte);
+                continue;
+            }
+            let text = String::from_utf8_lossy(&line).trim().to_string();
+            line.clear();
+            if text.is_empty() {
+                continue;
+            }
+            if byte == b'\r' || text.contains("% (") || text.ends_with("done.") {
+                set_progress(&text);
+            } else {
+                messages.push_str(&text);
+                messages.push('\n');
+            }
+        }
+    }
+    let status = child.wait();
+    set_progress("");
+    let stdout = reader.join().unwrap_or_default();
+    finish(status?, &stdout, &messages)
+}
+
 pub fn git(path: &str, args: &[&str]) -> Res<String> {
     let mut cmd = base(Some(path), None);
     cmd.args(args);
     run(cmd, None)
 }
 
+/// A command that talks to the remote: shows progress while it runs.
 fn git_auth(path: &str, args: &[&str], token: Option<&str>) -> Res<String> {
     let mut cmd = base(Some(path), token);
-    cmd.args(args);
-    run(cmd, None)
+    cmd.arg(args[0]).arg("--progress").args(&args[1..]);
+    run_progress(cmd)
 }
 
 pub fn clone(url: &str, dest: &str, token: Option<&str>) -> Res<String> {
     let mut cmd = base(None, token);
-    cmd.args(["clone", "--", url, dest]);
-    run(cmd, None)
+    cmd.args(["clone", "--progress", "--", url, dest]);
+    run_progress(cmd)
 }
 
 pub fn commit(path: &str, message: &str, amend: bool) -> Res<String> {
