@@ -129,7 +129,7 @@ function BranchPicker() {
 }
 
 function SyncButton() {
-  const { repo, busy, run, token, setModal } = useApp()
+  const { repo, busy, progress, run, token, setModal } = useApp()
   const menu = useContextMenu()
   const [lastFetch, setLastFetch] = useState<number | null>(null)
   if (!repo) return null
@@ -168,18 +168,26 @@ function SyncButton() {
   }
 
   const isBusy = busy !== null
+  // Git's line, e.g. "remote: Receiving objects:  45% (33754/75008), 150.00 MiB | 6.00 MiB/s".
+  const step = progress.replace(/^remote:\s*/, '').replace(/\s+/g, ' ')
+  const percent = Number(/(\d+)%/.exec(step)?.[1] ?? NaN)
   return (
     <div className="flex h-12 border-r border-line">
       <button
         disabled={isBusy}
         onClick={() => action()}
-        className="flex min-w-[190px] items-center gap-2.5 px-4 text-left transition-colors hover:bg-hover disabled:opacity-70"
+        className="relative flex min-w-[190px] max-w-[320px] items-center gap-2.5 px-4 text-left transition-colors hover:bg-hover disabled:opacity-70"
       >
         {isBusy ? <Spinner size={15} /> : <span className="text-muted">{icon}</span>}
         <div className="min-w-0">
           <div className="truncate text-[13px] font-semibold">{isBusy ? busy : title}</div>
-          <div className="truncate text-[11px] text-faint">{isBusy ? 'Working…' : sub}</div>
+          <div className="truncate text-[11px] text-faint" title={isBusy ? step : undefined}>{isBusy ? step || 'Working…' : sub}</div>
         </div>
+        {isBusy && !isNaN(percent) && (
+          <span className="absolute inset-x-0 bottom-0 h-0.5 bg-line">
+            <span className="block h-full bg-accent transition-[width]" style={{ width: `${percent}%` }} />
+          </span>
+        )}
         {!isBusy && (repo.ahead > 0 || repo.behind > 0) && (
           <span className="ml-auto flex gap-1 font-mono text-[11px]">
             {repo.behind > 0 && <Badge tone="info">↓{repo.behind}</Badge>}
