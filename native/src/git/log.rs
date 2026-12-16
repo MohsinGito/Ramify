@@ -96,7 +96,8 @@ fn free_slot(lanes: &mut Vec<Option<Oid>>) -> usize {
     }
 }
 
-pub fn log(path: &str, limit: usize, all_branches: bool) -> Res<Log> {
+/// History from HEAD (and every branch with `all_branches`), or only the commits in `range` (`a..b`).
+pub fn log(path: &str, limit: usize, all_branches: bool, range: Option<&str>) -> Res<Log> {
     let repo = open(path)?;
     if repo.head().is_err() {
         return Ok(Log {
@@ -107,8 +108,12 @@ pub fn log(path: &str, limit: usize, all_branches: bool) -> Res<Log> {
     }
     let mut walk = repo.revwalk()?;
     walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-    walk.push_head()?;
-    if all_branches {
+    if let Some(r) = range {
+        walk.push_range(r)?;
+    } else {
+        walk.push_head()?;
+    }
+    if all_branches && range.is_none() {
         for b in repo.branches(None)?.flatten() {
             if let Some(oid) = b.0.get().target() {
                 let _ = walk.push(oid);

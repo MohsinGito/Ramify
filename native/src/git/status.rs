@@ -1,6 +1,10 @@
+use super::diff::staged_sets;
 use super::repo::{open, workdir};
-use crate::error::Res;
-use git2::{build::CheckoutBuilder, Status, StatusOptions};
+use crate::error::{AppError, Res};
+use git2::{
+    build::CheckoutBuilder, DiffOptions, IndexEntry, IndexTime, Oid, Repository, Status,
+    StatusOptions,
+};
 use serde::Serialize;
 use std::path::Path;
 
@@ -14,6 +18,8 @@ pub struct FileStatus {
     /// Change between the index and the working tree (what's not staged).
     pub unstaged: Option<&'static str>,
     pub conflicted: bool,
+    /// For a conflicted file: how many conflict blocks are left in it.
+    pub conflicts: usize,
 }
 
 pub fn status(path: &str) -> Res<Vec<FileStatus>> {
@@ -76,7 +82,13 @@ pub fn status(path: &str) -> Res<Vec<FileStatus>> {
                     .and_then(|d| d.old_file().path())
             })
             .map(|p| p.to_string_lossy().to_string());
+        let conflicts = if conflicted {
+            count_markers(&repo, &file_path)
+        } else {
+            0
+        };
         out.push(FileStatus {
+            conflicts,
             path: file_path,
             old_path,
             staged,
@@ -202,4 +214,270 @@ pub fn ignore(path: &str, pattern: &str) -> Res<()> {
     text.push('\n');
     std::fs::write(file, text)?;
     Ok(())
+}
+
+fn count_markers(repo: &Repository, file: &str) -> usize {
+    let Ok(wd) = workdir(repo) else { return 0 };
+    std::fs::read(wd.join(file))
+        .map(|b| {
+            b.split(|c| *c == b'\n')
+                .filter(|l| l.starts_with(b"<<<<<<< "))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// One changed line of a file (HEAD → working tree), keyed `-<old line>` or `+<new line>`.
+struct Change {
+    old_no: Option<u32>,
+    new_no: Option<u32>,
+    content: Vec<u8>,
+}
+
+impl Change {
+    fn key(&self) -> String {
+        match (self.old_no, self.new_no) {
+            (Some(o), _) => format!("-{o}"),
+            (_, Some(n)) => format!("+{n}"),
+            _ => String::new(),
+        }
+    }
+}
+
+struct Block {
+    old_start: u32,
+    old_lines: u32,
+    changes: Vec<Change>,
+}
+
+/// The file in HEAD (empty if new) and every change from there to the working tree.
+fn changes(repo: &Repository, file: &str) -> Res<(Vec<u8>, Vec<Block>)> {
+    let head = repo.head().and_then(|h| h.peel_to_tree()).ok();
+    let old = head
+        .as_ref()
+        .and_then(|t| t.get_path(Path::new(file)).ok())
+        .and_then(|e| e.to_object(repo).ok()?.peel_to_blob().ok())
+        .map(|b| b.content().to_vec())
+        .unwrap_or_default();
+    let mut o = DiffOptions::new();
+    o.pathspec(file)
+        .disable_pathspec_match(true)
+        .context_lines(0)
+        .include_untracked(true)
+        .show_untracked_content(true);
+    let diff = repo.diff_tree_to_workdir_with_index(head.as_ref(), Some(&mut o))?;
+    let mut blocks = Vec::new();
+    if let Some(patch) = git2::Patch::from_diff(&diff, 0)? {
+        if patch.delta().flags().is_binary() {
+            return Err(AppError::new("Lines can't be picked in a binary file"));
+        }
+        for h in 0..patch.num_hunks() {
+            let (hunk, n) = patch.hunk(h)?;
+            let mut changes = Vec::with_capacity(n);
+            for l in 0..n {
+                let line = patch.line_in_hunk(h, l)?;
+                match line.origin() {
+                    '-' => changes.push(Change {
+                        old_no: line.old_lineno(),
+                        new_no: None,
+                        content: line.content().to_vec(),
+                    }),
+                    '+' => changes.push(Change {
+                        old_no: None,
+                        new_no: line.new_lineno(),
+                        content: line.content().to_vec(),
+                    }),
+                    _ => {}
+                }
+            }
+            blocks.push(Block {
+                old_start: hunk.old_start(),
+                old_lines: hunk.old_lines(),
+                changes,
+            });
+        }
+    }
+    Ok((old, blocks))
+}
+
+/// The file as HEAD plus only the changes `apply` picks.
+fn build(old: &[u8], blocks: &[Block], apply: impl Fn(&Change) -> bool) -> Vec<u8> {
+    let lines: Vec<&[u8]> = old.split_inclusive(|b| *b == b'\n').collect();
+    let mut out: Vec<u8> = Vec::with_capacity(old.len());
+    let push = |out: &mut Vec<u8>, bytes: &[u8]| {
+        if out.last().is_some_and(|b| *b != b'\n') {
+            out.push(b'\n');
+        }
+        out.extend_from_slice(bytes);
+    };
+    let mut cursor = 0usize;
+    for b in blocks {
+        let before = if b.old_lines == 0 {
+            b.old_start
+        } else {
+            b.old_start.saturating_sub(1)
+        } as usize;
+        while cursor < before.min(lines.len()) {
+            push(&mut out, lines[cursor]);
+            cursor += 1;
+        }
+        for c in &b.changes {
+            match c.old_no {
+                Some(n) => {
+                    if !apply(c) {
+                        push(&mut out, &c.content);
+                    }
+                    cursor = n as usize;
+                }
+                None => {
+                    if apply(c) {
+                        push(&mut out, &c.content);
+                    }
+                }
+            }
+        }
+    }
+    while cursor < lines.len() {
+        push(&mut out, lines[cursor]);
+        cursor += 1;
+    }
+    out
+}
+
+/// Put `content` in the index for `file`, or take the file out of the index.
+fn write_index(repo: &Repository, file: &str, content: Option<&[u8]>) -> Res<()> {
+    let mut index = repo.index()?;
+    match content {
+        None => {
+            let _ = index.remove_path(Path::new(file));
+        }
+        Some(bytes) => {
+            let head_mode = repo
+                .head()
+                .and_then(|h| h.peel_to_tree())
+                .ok()
+                .and_then(|t| t.get_path(Path::new(file)).ok())
+                .map(|e| e.filemode() as u32);
+            let mode = index
+                .get_path(Path::new(file), 0)
+                .map(|e| e.mode)
+                .or(head_mode)
+                .unwrap_or(0o100644);
+            let entry = IndexEntry {
+                ctime: IndexTime::new(0, 0),
+                mtime: IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode,
+                uid: 0,
+                gid: 0,
+                file_size: bytes.len() as u32,
+                id: Oid::ZERO_SHA1,
+                flags: 0,
+                flags_extended: 0,
+                path: file.as_bytes().to_vec(),
+            };
+            index.add_frombuffer(&entry, bytes)?;
+        }
+    }
+    index.write()?;
+    Ok(())
+}
+
+/// Make exactly these changed lines (keys from the working diff) the ones in the next commit.
+pub fn set_lines(path: &str, file: &str, staged: &[String]) -> Res<()> {
+    let repo = open(path)?;
+    let (old, blocks) = changes(&repo, file)?;
+    let picked = |c: &Change| staged.contains(&c.key());
+    let all = blocks.iter().flat_map(|b| &b.changes).all(picked);
+    let none = !blocks.iter().flat_map(|b| &b.changes).any(picked);
+    let in_workdir = workdir(&repo)?.join(file).symlink_metadata().is_ok();
+    let in_head = repo
+        .head()
+        .and_then(|h| h.peel_to_tree())
+        .ok()
+        .is_some_and(|t| t.get_path(Path::new(file)).is_ok());
+    if (all && !in_workdir) || (none && !in_head) {
+        return write_index(&repo, file, None);
+    }
+    write_index(&repo, file, Some(&build(&old, &blocks, picked)))
+}
+
+/// Throw away these changed lines from the working file (and from the next commit).
+pub fn discard_lines(path: &str, file: &str, lines: &[String]) -> Res<()> {
+    let repo = open(path)?;
+    let (old, blocks) = changes(&repo, file)?;
+    let sets = staged_sets(&repo, file)?;
+    let dropped = |c: &Change| lines.contains(&c.key());
+    let touches_index = blocks
+        .iter()
+        .flat_map(|b| &b.changes)
+        .any(|c| dropped(c) && sets.is_staged(c.old_no, c.new_no));
+    let full = workdir(&repo)?.join(file);
+    if let Some(dir) = full.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&full, build(&old, &blocks, |c| !dropped(c)))?;
+    if touches_index {
+        let content = build(&old, &blocks, |c| {
+            !dropped(c) && sets.is_staged(c.old_no, c.new_no)
+        });
+        write_index(&repo, file, Some(&content))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build, Block, Change};
+
+    fn del(n: u32, t: &str) -> Change {
+        Change {
+            old_no: Some(n),
+            new_no: None,
+            content: t.as_bytes().to_vec(),
+        }
+    }
+    fn add(n: u32, t: &str) -> Change {
+        Change {
+            old_no: None,
+            new_no: Some(n),
+            content: t.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn builds_only_the_picked_changes() {
+        let old = b"a\nb\nc\nd\n";
+        // b → B, and a new line after d.
+        let blocks = vec![
+            Block {
+                old_start: 2,
+                old_lines: 1,
+                changes: vec![del(2, "b\n"), add(2, "B\n")],
+            },
+            Block {
+                old_start: 4,
+                old_lines: 0,
+                changes: vec![add(5, "e\n")],
+            },
+        ];
+        assert_eq!(build(old, &blocks, |_| true), b"a\nB\nc\nd\ne\n");
+        assert_eq!(build(old, &blocks, |_| false), old);
+        assert_eq!(
+            build(old, &blocks, |c| c.new_no == Some(5)),
+            b"a\nb\nc\nd\ne\n"
+        );
+        assert_eq!(build(old, &blocks, |c| c.old_no == Some(2)), b"a\nc\nd\n");
+    }
+
+    #[test]
+    fn builds_additions_at_the_top() {
+        let blocks = vec![Block {
+            old_start: 0,
+            old_lines: 0,
+            changes: vec![add(1, "x\n")],
+        }];
+        assert_eq!(build(b"a\n", &blocks, |_| true), b"x\na\n");
+    }
 }

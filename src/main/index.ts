@@ -1,13 +1,31 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, Notification } from 'electron'
 import { execFile, spawn } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, dirname, join, relative, resolve } from 'node:path'
+import type { MenuState } from '@shared/types'
 import { loadCore } from './native'
 import { getSettings, setSettings, getToken, setToken } from './settings'
 import { watchRepo } from './watcher'
-import { startAutoUpdates } from './updater'
+import { checkForUpdates, startAutoUpdates } from './updater'
 import { applyBranding, applyIdentity, iconPath } from './branding'
+import { setMenu } from './menu'
+
+/** Append a line to Ramify's log file (Help → Show logs). */
+export function log(line: string) {
+  try {
+    mkdirSync(app.getPath('logs'), { recursive: true })
+    appendFileSync(join(app.getPath('logs'), 'ramify.log'), `${new Date().toISOString()} ${line}\n`)
+  } catch {
+    // Logging must never break the app.
+  }
+}
+
+const consoleError = console.error
+console.error = (...args: unknown[]) => {
+  log(args.map(String).join(' '))
+  consoleError(...args)
+}
 
 let win: BrowserWindow | null = null
 
@@ -20,7 +38,7 @@ function createWindow() {
     show: false,
     title: 'Ramify',
     backgroundColor: '#0b0d12',
-    autoHideMenuBar: true,
+    autoHideMenuBar: false,
     icon: iconPath(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -57,13 +75,50 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith('http://localhost') && !url.startsWith('file://')) e.preventDefault()
   })
-  win.on('focus', () => win?.webContents.send('repo:changed'))
+  win.on('focus', () => {
+    win?.webContents.send('repo:changed')
+    win?.webContents.send('app:focus')
+  })
+  setMenu(win, null)
 
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
     win.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
     win.loadFile(join(__dirname, '../renderer/index.html'))
   }
+}
+
+const EDITORS = ['code', 'codium', 'cursor', 'windsurf', 'zed', 'subl', 'kate', 'gnome-text-editor', 'gedit']
+const TERMINALS =
+  process.platform === 'darwin'
+    ? ['Terminal', 'iTerm']
+    : process.platform === 'win32'
+      ? ['wt', 'cmd']
+      : ['ptyxis', 'gnome-terminal', 'konsole', 'kitty', 'alacritty', 'wezterm', 'xfce4-terminal', 'x-terminal-emulator']
+
+/** Is this program on the PATH? */
+function onPath(cmd: string): boolean {
+  if (cmd.includes('/') || cmd.includes('\\')) return existsSync(cmd)
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']
+  return (process.env.PATH ?? '').split(delimiter).some((d) => d && exts.some((x) => existsSync(join(d, cmd + x))))
+}
+
+/** How to open a folder in a terminal program. */
+function terminalArgs(cmd: string, p: string): [string, string[]] {
+  const name = cmd.split(/[/\\]/).pop()?.replace(/\.exe$/, '') ?? cmd
+  if (process.platform === 'darwin') return ['open', ['-a', cmd, p]]
+  const args: Record<string, string[]> = {
+    ptyxis: ['--new-window', '--working-directory', p],
+    'gnome-terminal': ['--working-directory', p],
+    konsole: ['--workdir', p],
+    kitty: ['--directory', p],
+    alacritty: ['--working-directory', p],
+    wezterm: ['start', '--cwd', p],
+    'xfce4-terminal': ['--working-directory', p],
+    wt: ['-d', p],
+    cmd: ['/c', 'start', 'cmd']
+  }
+  return [cmd, args[name] ?? []]
 }
 
 /** Run the first command that exists from a list of candidates. */
@@ -99,31 +154,56 @@ function registerIpc() {
   })
   ipcMain.handle('shell:openPath', (_e, p: string) => shell.openPath(p).then(() => undefined))
   ipcMain.handle('shell:showInFolder', (_e, p: string) => shell.showItemInFolder(p))
+  // `p` is a folder or a file: the editor opens it, working in its folder.
   ipcMain.handle('shell:editor', (_e, p: string) => {
-    const fromEnv = process.env.RAMIFY_EDITOR ? [[process.env.RAMIFY_EDITOR, ['.']] as [string, string[]]] : []
-    return launchFirst(
-      [...fromEnv, ['code', ['.']], ['codium', ['.']], ['cursor', ['.']], ['zed', ['.']], ['subl', ['.']], ['gnome-text-editor', ['.']]],
-      p
-    )
+    const cwd = existsSync(p) && statSync(p).isDirectory() ? p : dirname(p)
+    const chosen = getSettings().editor ?? process.env.RAMIFY_EDITOR
+    const list = chosen ? [chosen] : EDITORS
+    return launchFirst(list.map((c) => [c, [p]] as [string, string[]]), cwd)
   })
   ipcMain.handle('shell:terminal', (_e, p: string) => {
-    const list: [string, string[]][] =
-      process.platform === 'darwin'
-        ? [['open', ['-a', 'Terminal', p]]]
-        : process.platform === 'win32'
-          ? [['wt', ['-d', p]], ['cmd', ['/c', 'start', 'cmd']]]
-          : [
-              ['ptyxis', ['--new-window', '--working-directory', p]],
-              ['gnome-terminal', ['--working-directory', p]],
-              ['konsole', ['--workdir', p]],
-              ['kitty', ['--directory', p]],
-              ['alacritty', ['--working-directory', p]],
-              ['wezterm', ['start', '--cwd', p]],
-              ['xfce4-terminal', ['--working-directory', p]],
-              ['x-terminal-emulator', []]
-            ]
-    return launchFirst(list, p)
+    const chosen = getSettings().terminal
+    return launchFirst((chosen ? [chosen] : TERMINALS).map((t) => terminalArgs(t, p)), p)
   })
+  ipcMain.handle('apps:find', () => ({
+    editors: EDITORS.filter(onPath),
+    terminals: process.platform === 'darwin' ? TERMINALS : TERMINALS.filter(onPath)
+  }))
+  ipcMain.handle('dialog:program', async () => {
+    const r = await dialog.showOpenDialog(win!, { title: 'Choose a program', properties: ['openFile'] })
+    return r.canceled ? null : r.filePaths[0]
+  })
+  // Before changes are thrown away, a dated copy of the files goes to the Trash.
+  ipcMain.handle('trash:copies', async (_e, repo: string, files: string[]) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    // Not the temp folder: on Linux that's often a memory disk, which can't be moved to the Trash.
+    const dir = join(app.getPath('userData'), `Ramify discarded changes ${stamp}`)
+    let copied = 0
+    for (const f of files) {
+      const src = resolve(repo, f)
+      if (relative(resolve(repo), src).startsWith('..') || !existsSync(src)) continue
+      cpSync(src, join(dir, f), { recursive: true })
+      copied++
+    }
+    if (copied) await shell.trashItem(dir)
+  })
+  ipcMain.handle('app:notify', (_e, title: string, body: string) => {
+    if (!Notification.isSupported()) return
+    const n = new Notification({ title, body, icon: iconPath() })
+    n.on('click', () => {
+      win?.show()
+      win?.focus()
+      win?.webContents.send('menu', 'checks')
+    })
+    n.show()
+  })
+  ipcMain.handle('app:log', (_e, line: string) => log(line))
+  ipcMain.handle('app:showLogs', async () => {
+    mkdirSync(app.getPath('logs'), { recursive: true })
+    await shell.openPath(app.getPath('logs'))
+  })
+  ipcMain.on('menu:state', (_e, state: MenuState) => win && setMenu(win, state))
+  ipcMain.handle('update:check', () => checkForUpdates())
   ipcMain.handle('os:home', () => homedir())
 
   ipcMain.handle('settings:get', () => getSettings())

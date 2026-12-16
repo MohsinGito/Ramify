@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AlertTriangle, Archive, CircleDot, Download, FileDiff, FolderOpen, FolderPlus, GitBranch, GitPullRequest, History } from 'lucide-react'
 import { git } from './api'
+import { addLocal, runAction } from './actions'
 import { applyTheme, useApp, type View } from './store'
 import { Sidebar } from './components/Sidebar'
 import { StateBanner, Toolbar } from './components/Toolbar'
@@ -50,7 +51,7 @@ function Tabs() {
 }
 
 function Welcome() {
-  const { setModal, addRepo } = useApp()
+  const { setModal } = useApp()
   return (
     <div className="flex h-full items-center justify-center p-8">
       <div className="w-full max-w-[520px]">
@@ -64,7 +65,7 @@ function Welcome() {
         <div className="grid gap-2">
           {[
             { icon: <Download size={18} />, title: 'Clone a repository', sub: 'From GitHub or any Git URL', on: () => setModal({ kind: 'clone' }) },
-            { icon: <FolderOpen size={18} />, title: 'Add a local repository', sub: 'A folder that is already a Git repo', on: async () => { const d = await window.ramify.pickFolder('Add a local repository'); if (d) addRepo(d) } },
+            { icon: <FolderOpen size={18} />, title: 'Add a local repository', sub: 'A folder on this computer (or drop one on this window)', on: addLocal },
             { icon: <FolderPlus size={18} />, title: 'Create a new repository', sub: 'Start a fresh project', on: () => setModal({ kind: 'create' }) }
           ].map((a) => (
             <button key={a.title} onClick={a.on} className="flex items-center gap-4 rounded-xl border border-line bg-panel p-4 text-left transition-colors hover:border-accent/50 hover:bg-hover">
@@ -77,7 +78,7 @@ function Welcome() {
           ))}
         </div>
         <p className="mt-6 text-center text-xs text-faint">
-          Press <Kbd>Ctrl</Kbd> <Kbd>K</Kbd> anytime for the command palette.
+          Press <Kbd>Ctrl</Kbd> <Kbd>K</Kbd> anytime for the command palette, or <Kbd>Ctrl</Kbd> <Kbd>/</Kbd> for every shortcut.
         </p>
       </div>
     </div>
@@ -101,44 +102,54 @@ function RepoMissing() {
   )
 }
 
-function useShortcuts(openPalette: () => void) {
+/** Menu clicks and their shortcuts run the same actions as the buttons. Ctrl+K opens the palette. */
+function useMenu() {
+  useEffect(() => window.ramify.onMenu((action) => runAction(action)), [])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const s = useApp.getState()
-      const mod = e.ctrlKey || e.metaKey
-      if (!mod) return
-      const k = e.key.toLowerCase()
-      if (k === 'k' || (e.shiftKey && k === 'a')) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        openPalette()
-        return
+        runAction('palette')
       }
-      if (k === ',') {
-        e.preventDefault()
-        s.setModal({ kind: 'settings' })
-        return
-      }
-      if (!e.shiftKey && /^[1-6]$/.test(e.key) && s.repo) {
-        e.preventDefault()
-        s.setView(TABS[Number(e.key) - 1].id)
-        return
-      }
-      const repo = s.repo
-      if (!repo || !e.shiftKey) return
-      if (k === 'p') { e.preventDefault(); s.run('Push', () => git.push(repo.path, s.token), 'Pushed') }
-      else if (k === 'l') { e.preventDefault(); s.run('Pull', () => git.pull(repo.path, s.token), 'Pulled') }
-      else if (k === 'f') { e.preventDefault(); s.run('Fetch', () => git.fetch(repo.path, s.token)) }
-      else if (k === 'n') { e.preventDefault(); s.setModal({ kind: 'newBranch' }) }
-      else if (k === 'o') { e.preventDefault(); s.setModal({ kind: 'clone' }) }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [openPalette])
+  }, [])
+  // Grey out menu items that don't apply right now.
+  const repo = useApp((s) => s.repo)
+  const changes = useApp((s) => s.status.length > 0)
+  useEffect(() => {
+    window.ramify.menuState({ repo: !!repo, github: !!repo?.github, branch: !!repo?.branch && !repo.detached, changes, remote: !!repo?.remoteUrl })
+  }, [repo, changes])
+}
+
+/** Check the remote quietly every few minutes, and when the window comes back into focus. */
+function useBackgroundFetch() {
+  const path = useApp((s) => s.repo?.path)
+  const remote = useApp((s) => !!s.repo?.remoteUrl)
+  const on = useApp((s) => s.settings.backgroundFetch)
+  useEffect(() => {
+    if (!path || !remote || !on) return
+    let last = 0
+    const fetch = () => {
+      const s = useApp.getState()
+      if (s.busy || Date.now() - last < 60_000 || s.repo?.path !== path) return
+      last = Date.now()
+      git.fetch(path, s.token).then(() => s.refresh(true)).catch(() => {})
+    }
+    const timer = setInterval(fetch, 5 * 60_000)
+    const off = window.ramify.onFocus(fetch)
+    fetch()
+    return () => {
+      clearInterval(timer)
+      off()
+    }
+  }, [path, remote, on])
 }
 
 export default function App() {
-  const { ready, init, repo, repoError, settings, view, refresh } = useApp()
-  const [palette, setPalette] = useState(false)
+  const { ready, init, repo, repoError, settings, view, refresh, modal, setModal, addRepo } = useApp()
+  const [dropping, setDropping] = useState(false)
 
   useEffect(() => {
     init()
@@ -151,7 +162,8 @@ export default function App() {
     return () => mq.removeEventListener('change', onChange)
   }, [settings.theme])
   useEffect(() => window.ramify.onRepoChanged(() => refresh()), [refresh])
-  useShortcuts(() => setPalette(true))
+  useMenu()
+  useBackgroundFetch()
 
   if (!ready)
     return (
@@ -161,7 +173,27 @@ export default function App() {
     )
 
   return (
-    <div className="flex h-full">
+    <div
+      className="flex h-full"
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return
+        e.preventDefault()
+        setDropping(true)
+      }}
+      onDragLeave={(e) => e.currentTarget === e.target && setDropping(false)}
+      onDrop={(e) => {
+        setDropping(false)
+        const file = e.dataTransfer.files[0]
+        if (!file) return
+        e.preventDefault()
+        addRepo(window.ramify.pathForFile(file))
+      }}
+    >
+      {dropping && (
+        <div className="pointer-events-none fixed inset-3 z-[80] flex items-center justify-center rounded-xl border-2 border-dashed border-accent bg-accent-soft text-[15px] font-semibold text-accent">
+          Drop a folder to add it to Ramify
+        </div>
+      )}
       <Sidebar />
       <main className="flex min-w-0 flex-1 flex-col">
         {repo ? (
@@ -185,7 +217,7 @@ export default function App() {
         )}
       </main>
       <Modals />
-      {palette && <Palette onClose={() => setPalette(false)} />}
+      {modal?.kind === 'palette' && <Palette onClose={() => setModal(null)} />}
       <Toasts />
     </div>
   )
