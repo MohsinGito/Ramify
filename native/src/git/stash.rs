@@ -9,6 +9,16 @@ pub struct Stash {
     pub message: String,
     pub sha: String,
     pub time: i64,
+    /// The branch it was made on, from git's "On <branch>: …" message.
+    pub branch: Option<String>,
+}
+
+fn branch_of(message: &str) -> Option<String> {
+    let rest = message
+        .strip_prefix("WIP on ")
+        .or_else(|| message.strip_prefix("On "))?;
+    let (branch, _) = rest.split_once(": ")?;
+    (branch != "(no branch)").then(|| branch.to_string())
 }
 
 pub fn list(path: &str) -> Res<Vec<Stash>> {
@@ -22,6 +32,7 @@ pub fn list(path: &str) -> Res<Vec<Stash>> {
         .into_iter()
         .map(|(index, message, oid)| Stash {
             index,
+            branch: branch_of(&message),
             message,
             sha: oid.to_string(),
             time: repo
@@ -56,4 +67,17 @@ pub fn run(path: &str, action: &str, index: usize) -> Res<String> {
             Err(e)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_the_branch_from_the_message() {
+        assert_eq!(super::branch_of("On main: hi").as_deref(), Some("main"));
+        assert_eq!(
+            super::branch_of("WIP on feat/x: abc123 msg").as_deref(),
+            Some("feat/x")
+        );
+        assert_eq!(super::branch_of("random"), None);
+    }
 }

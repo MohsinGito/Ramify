@@ -15,7 +15,18 @@ const defaults = (): Settings => ({
   githubClientId: process.env.RAMIFY_GITHUB_CLIENT_ID ?? '',
   cloneDir: join(homedir(), 'Projects'),
   showAllBranches: false,
-  diffMode: 'unified'
+  diffMode: 'unified',
+  hideWhitespace: false,
+  tabSize: 4,
+  switchBehavior: 'ask',
+  recentBranches: {},
+  unpushedTags: {},
+  forkBehavior: {},
+  notifications: true,
+  backgroundFetch: true,
+  prompts: { discard: true, forcePush: true, removeRepo: true, abort: true },
+  editor: null,
+  terminal: null
 })
 
 let cache: Settings | null = null

@@ -1,10 +1,10 @@
-import { app, Menu, shell, type MenuItemConstructorOptions } from 'electron'
+import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 export const APP_ID = 'io.github.MohsinGito.Ramify'
-const REPO_URL = 'https://github.com/MohsinGito/Ramify'
+export const REPO_URL = 'https://github.com/MohsinGito/Ramify'
 
 /** The app icon: bundled next to the asar when packaged, from resources/ in development. */
 export function iconPath(): string {
@@ -22,7 +22,7 @@ export function applyIdentity() {
   if (process.platform === 'linux' && !app.isPackaged) installDevDesktopEntry()
 }
 
-/** Things that need `ready`: About panel, dock icon (macOS dev), and the app menu. */
+/** Things that need `ready`: About panel and dock icon (macOS dev). The menu is in menu.ts. */
 export function applyBranding() {
   app.setAboutPanelOptions({
     applicationName: 'Ramify',
@@ -32,7 +32,6 @@ export function applyBranding() {
     iconPath: iconPath()
   })
   if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(iconPath())
-  Menu.setApplicationMenu(buildMenu())
 }
 
 /**
@@ -62,54 +61,4 @@ function installDevDesktopEntry() {
   } catch {
     // Cosmetic only.
   }
-}
-
-function buildMenu(): Menu {
-  const isMac = process.platform === 'darwin'
-  const template: MenuItemConstructorOptions[] = [
-    ...(isMac
-      ? [
-          {
-            label: 'Ramify',
-            submenu: [
-              { role: 'about' },
-              { type: 'separator' },
-              { role: 'services' },
-              { type: 'separator' },
-              { role: 'hide' },
-              { role: 'hideOthers' },
-              { role: 'unhide' },
-              { type: 'separator' },
-              { role: 'quit' }
-            ]
-          } satisfies MenuItemConstructorOptions
-        ]
-      : []),
-    { label: 'File', submenu: [isMac ? { role: 'close' } : { role: 'quit' }] },
-    { role: 'editMenu' },
-    {
-      label: 'View',
-      submenu: [
-        { role: 'reload' },
-        ...(app.isPackaged ? [] : ([{ role: 'toggleDevTools' }] as MenuItemConstructorOptions[])),
-        { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
-        { type: 'separator' },
-        { role: 'togglefullscreen' }
-      ]
-    },
-    { role: 'windowMenu' },
-    {
-      role: 'help',
-      submenu: [
-        { label: 'Ramify on GitHub', click: () => shell.openExternal(REPO_URL) },
-        { label: 'Release notes', click: () => shell.openExternal(`${REPO_URL}/releases`) },
-        { label: 'Report an issue', click: () => shell.openExternal(`${REPO_URL}/issues/new`) },
-        ...(isMac ? [] : ([{ type: 'separator' }, { role: 'about', label: 'About Ramify' }] as MenuItemConstructorOptions[]))
-      ]
-    }
-  ]
-  return Menu.buildFromTemplate(template)
 }

@@ -15,7 +15,25 @@ export interface RepoInfo {
   state: 'clean' | 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'bisect' | 'am'
   remoteUrl: string | null
   github: GithubSlug | null
+  /** The remote Ramify syncs with (usually "origin"). */
+  remote: string | null
+  /** The original repository, when this one is a fork with an "upstream" remote. */
+  upstreamGithub: GithubSlug | null
+  defaultBranch: string | null
+  /** When the remote was last checked, in seconds. */
+  lastFetched: number | null
 }
+
+/** What an unfinished merge, rebase or cherry-pick is doing. */
+export interface Operation {
+  kind: RepoInfo['state']
+  ours: string | null
+  theirs: string | null
+  interactive: boolean
+}
+
+export interface MergeCheck { conflicts: string[] | null; commits: number }
+export interface RepoSummary { path: string; github: GithubSlug | null }
 
 export type ChangeKind = 'added' | 'modified' | 'deleted' | 'renamed' | 'typechange' | 'untracked' | 'copied'
 
@@ -25,9 +43,19 @@ export interface FileStatus {
   staged: ChangeKind | null
   unstaged: ChangeKind | null
   conflicted: boolean
+  /** Conflict blocks left in a conflicted file. */
+  conflicts: number
 }
 
-export interface DiffLine { kind: 'add' | 'del' | 'ctx' | 'meta'; oldNo: number | null; newNo: number | null; text: string }
+export interface DiffLine {
+  kind: 'add' | 'del' | 'ctx' | 'meta'
+  oldNo: number | null
+  newNo: number | null
+  text: string
+  /** Changes screen only: whether this changed line goes into the next commit. */
+  staged: boolean | null
+}
+export interface ImagePair { old: string | null; new: string | null }
 export interface Hunk { header: string; lines: DiffLine[] }
 export interface FileDiff {
   path: string
@@ -67,12 +95,26 @@ export interface Branch {
   time: number
 }
 
-export interface Stash { index: number; message: string; sha: string; time: number }
+export interface Stash { index: number; message: string; sha: string; time: number; branch: string | null }
 export interface Remote { name: string; url: string | null }
-export interface Identity { name: string | null; email: string | null }
+export interface Identity { name: string | null; email: string | null; local: boolean }
 
 // GitHub (subset of REST API fields we use)
-export interface GhUser { login: string; name: string | null; avatar_url: string; html_url: string }
+export interface GhUser { login: string; id: number; name: string | null; avatar_url: string; html_url: string }
+export interface GhCheckRun {
+  id: number
+  name: string
+  status: 'queued' | 'in_progress' | 'completed' | 'waiting' | 'requested' | 'pending'
+  conclusion: 'success' | 'failure' | 'neutral' | 'cancelled' | 'skipped' | 'timed_out' | 'action_required' | 'stale' | null
+  html_url: string
+  details_url: string
+  started_at: string | null
+  completed_at: string | null
+  app: { name: string } | null
+}
+export interface GhRun { id: number; name: string }
+export interface GhJob { id: number; run_id: number; steps: { name: string; status: string; conclusion: string | null; number: number; started_at: string | null; completed_at: string | null }[] }
+export interface GhReview { id: number; user: { login: string }; state: string; submitted_at: string }
 export interface GhRepo {
   id: number
   full_name: string
@@ -96,7 +138,7 @@ export interface GhPull {
   state: string
   draft: boolean
   user: { login: string; avatar_url: string }
-  head: { ref: string; sha: string; label: string }
+  head: { ref: string; sha: string; label: string; repo: { clone_url: string; full_name: string } | null }
   base: { ref: string }
   created_at: string
   updated_at: string
@@ -120,6 +162,14 @@ export interface DeviceCode {
   interval: number
 }
 
+/** The "are you sure?" questions a person can switch off. */
+export interface Prompts {
+  discard: boolean
+  forcePush: boolean
+  removeRepo: boolean
+  abort: boolean
+}
+
 /** Everything the renderer persists between sessions. */
 export interface Settings {
   repos: string[]
@@ -129,6 +179,22 @@ export interface Settings {
   cloneDir: string
   showAllBranches: boolean
   diffMode: 'unified' | 'split'
+  hideWhitespace: boolean
+  tabSize: number
+  /** What to do with uncommitted changes when switching branch. */
+  switchBehavior: 'ask' | 'leave' | 'bring'
+  /** Per repository: branches recently switched to, newest first. */
+  recentBranches: Record<string, { name: string; time: number }[]>
+  /** Per repository: tags made in Ramify that aren't on the remote yet. */
+  unpushedTags: Record<string, string[]>
+  /** Per repository: whether a fork is for contributing back or for own use. */
+  forkBehavior: Record<string, 'contribute' | 'own'>
+  notifications: boolean
+  backgroundFetch: boolean
+  prompts: Prompts
+  /** A program chosen for "Open in editor" / "Open in terminal"; null finds one. */
+  editor: string | null
+  terminal: string | null
 }
 
 /** Where the app update is. Nothing downloads until the user picks Update. */
@@ -151,6 +217,21 @@ export interface RamifyBridge {
   showInFolder(path: string): Promise<void>
   openInEditor(path: string): Promise<string | null>
   openTerminal(path: string): Promise<string | null>
+  /** Editors and terminals found on this computer. */
+  findApps(): Promise<{ editors: string[]; terminals: string[] }>
+  pickProgram(): Promise<string | null>
+  /** Copy files into a dated folder and move it to the Trash, so discarded work can be got back. */
+  trashCopies(repo: string, files: string[]): Promise<void>
+  /** The folder path of a file dropped on the window. */
+  pathForFile(file: File): string
+  notify(title: string, body: string): void
+  log(line: string): void
+  showLogs(): Promise<void>
+  onFocus(cb: () => void): () => void
+  /** Tell the menu what applies right now, so items that don't are greyed out. */
+  menuState(state: MenuState): void
+  onMenu(cb: (action: string) => void): () => void
+  checkForUpdates(): Promise<UpdateState>
   homeDir(): Promise<string>
   settings: {
     get(): Promise<Settings>
@@ -171,4 +252,13 @@ export interface RamifyBridge {
   watch(path: string | null): Promise<void>
   onRepoChanged(cb: () => void): () => void
   platform: string
+}
+
+/** What the app menu needs to know to grey out items. */
+export interface MenuState {
+  repo: boolean
+  github: boolean
+  branch: boolean
+  changes: boolean
+  remote: boolean
 }

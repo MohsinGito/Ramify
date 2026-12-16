@@ -143,3 +143,33 @@ textarea,
 .pop-in {
   animation: rf-in 0.14s ease-out;
 }
+
+/* Line picking: a ticked line's number turns blue; the bar left of a block shows how much of it is ticked. */
+.gutter-picked,
+.diff-add .gutter-picked,
+.diff-del .gutter-picked {
+  background: color-mix(in srgb, var(--info) 38%, transparent);
+  color: var(--fg);
+}
+.block-bar {
+  background: var(--line);
+}
+.block-bar:hover {
+  background: var(--line-strong);
+}
+.block-bar.block-all {
+  background: var(--info);
+}
+.block-bar.block-some {
+  background: repeating-linear-gradient(180deg, var(--info) 0 4px, var(--line) 4px 8px);
+}
+
+/* Behind pictures in a picture diff, so transparent parts show. */
+.checkerboard {
+  background-color: var(--raised);
+  background-image: conic-gradient(var(--hover) 25%, transparent 0 50%, var(--hover) 0 75%, transparent 0);
+  background-size: 16px 16px;
+}
+.spin-slow {
+  animation: rf-spin 2.4s linear infinite;
+}

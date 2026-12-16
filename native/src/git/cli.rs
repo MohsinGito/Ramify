@@ -135,9 +135,45 @@ fn run_progress(mut cmd: Command) -> Res<String> {
 }
 
 pub fn git(path: &str, args: &[&str]) -> Res<String> {
+    git_env(path, args, &[])
+}
+
+/// `git` with extra environment variables (e.g. the editors a scripted rebase uses).
+pub fn git_env(path: &str, args: &[&str], env: &[(&str, &str)]) -> Res<String> {
     let mut cmd = base(Some(path), None);
-    cmd.args(args);
+    cmd.args(args).envs(env.iter().copied());
     run(cmd, None)
+}
+
+/// `git` where the exit code itself is the answer: returns it with stdout.
+pub fn git_raw(path: &str, args: &[&str]) -> Res<(i32, String)> {
+    let mut cmd = base(Some(path), None);
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = spawn(cmd)?.wait_with_output()?;
+    Ok((
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+    ))
+}
+
+/// A merge, rebase or cherry-pick that stopped on conflicts isn't a failure: the person resolves
+/// them next. Turn that case into Ok("conflicts").
+pub fn allow_conflicts(path: &str, result: Res<String>) -> Res<String> {
+    let err = match result {
+        Ok(out) => return Ok(out),
+        Err(e) => e,
+    };
+    let stopped = git2::Repository::open(path)
+        .map(|r| {
+            r.state() != git2::RepositoryState::Clean
+                || r.index().map(|i| i.has_conflicts()).unwrap_or(false)
+        })
+        .unwrap_or(false);
+    if stopped {
+        Ok("conflicts".into())
+    } else {
+        Err(err)
+    }
 }
 
 /// A command that talks to the remote: shows progress while it runs.
@@ -153,7 +189,7 @@ pub fn clone(url: &str, dest: &str, token: Option<&str>) -> Res<String> {
     run_progress(cmd)
 }
 
-pub fn commit(path: &str, message: &str, amend: bool) -> Res<String> {
+pub fn commit(path: &str, message: &str, amend: bool, no_verify: bool) -> Res<String> {
     if message.trim().is_empty() && !amend {
         return Err(AppError::new("Commit message can't be empty"));
     }
@@ -161,6 +197,9 @@ pub fn commit(path: &str, message: &str, amend: bool) -> Res<String> {
     cmd.args(["commit", "--cleanup=strip", "-F", "-"]);
     if amend {
         cmd.arg("--amend");
+    }
+    if no_verify {
+        cmd.arg("--no-verify");
     }
     run(cmd, Some(message))?;
     git(path, &["rev-parse", "HEAD"])
@@ -171,10 +210,21 @@ pub fn fetch(path: &str, token: Option<&str>) -> Res<String> {
 }
 
 pub fn pull(path: &str, token: Option<&str>) -> Res<String> {
-    git_auth(path, &["pull", "--no-edit"], token)
+    // Git refuses to pull branches that have split apart until it's told how. Merge, unless the
+    // user has set their own preference.
+    let config = git2::Repository::open(path)?.config()?;
+    let chosen = ["pull.rebase", "pull.ff"]
+        .iter()
+        .any(|k| config.get_entry(k).is_ok());
+    if chosen {
+        git_auth(path, &["pull", "--no-edit"], token)
+    } else {
+        git_auth(path, &["pull", "--no-edit", "--no-rebase"], token)
+    }
 }
 
-pub fn push(path: &str, force: bool, token: Option<&str>) -> Res<String> {
+/// Push the current branch (setting its upstream the first time), then any new tags.
+pub fn push(path: &str, force: bool, token: Option<&str>, tags: &[String]) -> Res<String> {
     let repo = git2::Repository::open(path)?;
     let head = repo.head()?;
     let branch = head
@@ -185,10 +235,11 @@ pub fn push(path: &str, force: bool, token: Option<&str>) -> Res<String> {
             AppError::new("You're not on a branch (detached HEAD), so there's nothing to push.")
         })?
         .to_string();
-    let has_upstream = repo
-        .find_branch(&branch, git2::BranchType::Local)
-        .and_then(|b| b.upstream().map(|_| ()))
-        .is_ok();
+    let upstream_remote = repo
+        .branch_upstream_remote(&format!("refs/heads/{branch}"))
+        .ok()
+        .and_then(|r| r.as_str().ok().map(String::from));
+    let has_upstream = upstream_remote.is_some();
 
     let mut args: Vec<String> = vec!["push".into()];
     if force {
@@ -215,7 +266,48 @@ pub fn push(path: &str, force: bool, token: Option<&str>) -> Res<String> {
         args.extend(["--set-upstream".into(), remote, branch]);
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    git_auth(path, &refs, token)
+    let out = git_auth(path, &refs, token)?;
+    if tags.is_empty() {
+        return Ok(out);
+    }
+    let remote = upstream_remote
+        .or_else(|| super::repo::main_remote(&repo))
+        .ok_or_else(|| AppError::new("This repository has no remote to push tags to."))?;
+    let specs: Vec<String> = tags.iter().map(|t| format!("refs/tags/{t}")).collect();
+    let mut args = vec!["push", remote.as_str()];
+    args.extend(specs.iter().map(String::as_str));
+    git_auth(path, &args, token)
+}
+
+/// Delete a branch on the remote.
+pub fn delete_remote_branch(
+    path: &str,
+    remote: &str,
+    name: &str,
+    token: Option<&str>,
+) -> Res<String> {
+    git_auth(path, &["push", remote, "--delete", name], token)
+}
+
+/// Settle a conflicted file by taking one side whole ("ours" or "theirs"), then mark it resolved.
+/// If that side deleted the file, the file is removed.
+pub fn resolve(path: &str, file: &str, side: &str) -> Res<String> {
+    if side != "ours" && side != "theirs" {
+        return Err(AppError::new("side must be ours or theirs"));
+    }
+    match git(path, &["checkout", &format!("--{side}"), "--", file]) {
+        Ok(_) => git(path, &["add", "--", file]),
+        Err(e) if e.0.contains("does not have") => git(path, &["rm", "--quiet", "--", file]),
+        Err(e) => Err(e),
+    }
+}
+
+/// Switch to `branch` and copy the given commits (oldest first) onto it.
+pub fn cherry_pick_to(path: &str, branch: &str, shas: &[String]) -> Res<String> {
+    git(path, &["switch", branch])?;
+    let mut args = vec!["cherry-pick"];
+    args.extend(shas.iter().map(String::as_str));
+    allow_conflicts(path, git(path, &args))
 }
 
 /// Check out a GitHub pull request as a local `pr/<number>` branch.

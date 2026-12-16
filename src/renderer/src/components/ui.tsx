@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react'
 import { createPortal } from 'react-dom'
-import { Loader2, X } from 'lucide-react'
+import { Check, Loader2, Minus, X } from 'lucide-react'
 import { cx, initials } from '../util'
 
 type Variant = 'primary' | 'default' | 'ghost' | 'danger'
@@ -250,5 +250,48 @@ export function Segmented<T extends string>({ value, options, onChange }: { valu
         </button>
       ))}
     </div>
+  )
+}
+
+/** A tick box with three looks: on, off, and a dash for "partly". */
+export function Checkbox({ state, onChange, disabled, title, className }: {
+  state: 'on' | 'off' | 'some'
+  onChange: (on: boolean) => void
+  disabled?: boolean
+  title?: string
+  className?: string
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={state === 'some' ? 'mixed' : state === 'on'}
+      title={title}
+      disabled={disabled}
+      onClick={(e) => {
+        e.stopPropagation()
+        onChange(state !== 'on')
+      }}
+      className={cx(
+        'flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors disabled:cursor-not-allowed disabled:opacity-40',
+        state === 'off' ? 'border-line-strong bg-bg hover:border-accent' : 'border-accent bg-accent text-accent-fg',
+        className
+      )}
+    >
+      {state === 'on' && <Check size={12} strokeWidth={3} />}
+      {state === 'some' && <Minus size={12} strokeWidth={3} />}
+    </button>
+  )
+}
+
+/** A shortcut like "Ctrl Shift P" drawn as keys (Ctrl shows as ⌘ on a Mac). */
+export function Keys({ keys }: { keys: string }) {
+  const mac = window.ramify.platform === 'darwin'
+  return (
+    <span className="inline-flex gap-0.5">
+      {keys.split(' ').map((k, i) => (
+        <Kbd key={i}>{mac ? ({ Ctrl: '⌘', Shift: '⇧', Alt: '⌥', Backspace: '⌫' } as Record<string, string>)[k] ?? k : k}</Kbd>
+      ))}
+    </span>
   )
 }

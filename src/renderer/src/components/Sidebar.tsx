@@ -1,22 +1,53 @@
-import { useMemo, useState } from 'react'
-import { AlertTriangle, Download, FolderGit2, FolderOpen, LogIn, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Trash2, FolderPlus, TerminalSquare } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { AlertTriangle, Code2, Copy, Download, ExternalLink, FolderGit2, FolderOpen, GitFork, Globe, Lock, LogIn, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Trash2, FolderPlus, TerminalSquare } from 'lucide-react'
+import type { GhRepo, RepoSummary } from '@shared/types'
+import { git, github } from '../api'
+import { addLocal, openInEditor } from '../actions'
 import { useApp } from '../store'
 import { Avatar, IconButton, useContextMenu } from './ui'
 import { Logo } from './Logo'
 import { UpdateButton } from './UpdateButton'
 import { cx } from '../util'
 
-export function Sidebar() {
-  const { settings, repo, repoError, user, openRepo, addRepo, removeRepo, setModal } = useApp()
-  const [q, setQ] = useState('')
-  const [open, setOpen] = useState(false)
-  const menu = useContextMenu()
-  const repos = useMemo(() => settings.repos.filter((r) => r.toLowerCase().includes(q.toLowerCase())), [settings.repos, q])
+const nameOf = (path: string) => path.split(/[/\\]/).pop() ?? path
 
-  const addLocal = async () => {
-    const dir = await window.ramify.pickFolder('Add a local repository')
-    if (dir) addRepo(dir)
+export function Sidebar() {
+  const { settings, repo, repoError, user, token, openRepo, removeRepo, setModal, sidebarOpen: open, set, confirm } = useApp()
+  const setOpen = (v: boolean) => set({ sidebarOpen: v })
+  const [q, setQ] = useState('')
+  const [summaries, setSummaries] = useState<RepoSummary[]>([])
+  const [mine, setMine] = useState<GhRepo[]>([])
+  const menu = useContextMenu()
+
+  useEffect(() => {
+    if (open) git.summaries(settings.repos).then(setSummaries).catch(() => {})
+  }, [open, settings.repos])
+  useEffect(() => {
+    if (open && token) github.repos(token).then(setMine).catch(() => {})
+  }, [open, token])
+
+  // Grouped by GitHub owner; repositories not on GitHub go last.
+  const groups = useMemo(() => {
+    const m = new Map<string, string[]>()
+    for (const path of settings.repos.filter((r) => nameOf(r).toLowerCase().includes(q.toLowerCase()))) {
+      const owner = summaries.find((x) => x.path === path)?.github?.owner ?? 'Other'
+      m.set(owner, [...(m.get(owner) ?? []), path])
+    }
+    return [...m].sort(([a], [b]) => (a === 'Other' ? 1 : b === 'Other' ? -1 : a.localeCompare(b)))
+  }, [settings.repos, summaries, q])
+  const ghOf = (path: string) => summaries.find((x) => x.path === path)?.github ?? null
+  const infoOf = (path: string) => {
+    const g = ghOf(path)
+    return g ? mine.find((r) => r.full_name.toLowerCase() === `${g.owner}/${g.repo}`.toLowerCase()) : undefined
   }
+  const remove = (path: string) =>
+    confirm('removeRepo', {
+      title: `Remove ${nameOf(path)} from Ramify?`,
+      message: 'It leaves the list. The folder and everything in it stay on your computer.',
+      confirmLabel: 'Remove',
+      danger: true,
+      onConfirm: () => removeRepo(path)
+    })
 
   if (!open)
     return (
@@ -32,7 +63,7 @@ export function Sidebar() {
         <div className="my-1 h-px w-6 bg-line" />
         <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto">
           {settings.repos.map((path) => {
-            const name = path.split(/[/\\]/).pop() ?? path
+            const name = nameOf(path)
             const active = settings.activeRepo === path
             return (
               <button
@@ -95,25 +126,35 @@ export function Sidebar() {
         </div>
       </div>
 
-      <div className="px-3 pt-1 pb-1 text-[11px] font-semibold tracking-wider text-faint uppercase">Repositories</div>
       <div className="min-h-0 flex-1 space-y-px overflow-y-auto px-2 pb-2">
-        {repos.length === 0 && (
+        {groups.length === 0 && (
           <div className="px-2 py-6 text-center text-xs text-faint">{q ? 'No matches' : 'No repositories yet'}</div>
         )}
-        {repos.map((path) => {
-          const name = path.split(/[/\\]/).pop()
+        {groups.map(([owner, paths]) => (
+          <div key={owner}>
+          <div className="px-1 pt-2 pb-1 text-[11px] font-semibold tracking-wider text-faint uppercase">{owner}</div>
+        {paths.map((path) => {
+          const name = nameOf(path)
           const active = settings.activeRepo === path
           const broken = active && !!repoError
+          const gh = ghOf(path)
+          const info = infoOf(path)
+          const Icon = info?.fork ? GitFork : info?.private ? Lock : info ? Globe : FolderGit2
           return (
             <button
               key={path}
               onClick={() => openRepo(path)}
               onContextMenu={(e) =>
                 menu.open(e, [
-                  { label: 'Open in file manager', icon: <FolderOpen size={14} />, onClick: () => window.ramify.openPath(path) },
-                  { label: 'Open in terminal', icon: <TerminalSquare size={14} />, onClick: () => window.ramify.openTerminal(path) },
+                  { label: 'Copy name', icon: <Copy size={14} />, onClick: () => navigator.clipboard.writeText(name) },
+                  { label: 'Copy path', icon: <Copy size={14} />, onClick: () => navigator.clipboard.writeText(path) },
                   { separator: true, label: '' },
-                  { label: 'Remove from Ramify', icon: <Trash2 size={14} />, danger: true, onClick: () => removeRepo(path) }
+                  ...(gh ? [{ label: 'View on GitHub', icon: <ExternalLink size={14} />, onClick: () => window.ramify.openExternal(`https://github.com/${gh.owner}/${gh.repo}`) }] : []),
+                  { label: 'Open in terminal', icon: <TerminalSquare size={14} />, onClick: () => window.ramify.openTerminal(path) },
+                  { label: 'Show in folder', icon: <FolderOpen size={14} />, onClick: () => window.ramify.openPath(path) },
+                  { label: 'Open in editor', icon: <Code2 size={14} />, onClick: () => openInEditor(path) },
+                  { separator: true, label: '' },
+                  { label: 'Remove…', icon: <Trash2 size={14} />, danger: true, onClick: () => remove(path) }
                 ])
               }
               title={path}
@@ -125,7 +166,7 @@ export function Sidebar() {
               {broken ? (
                 <AlertTriangle size={15} className="shrink-0 text-warn" />
               ) : (
-                <FolderGit2 size={15} className={cx('shrink-0', active ? 'text-accent' : 'text-faint group-hover:text-muted')} />
+                <Icon size={15} aria-label={info?.fork ? 'Fork' : info?.private ? 'Private' : info ? 'Public' : 'Local'} className={cx('shrink-0', active ? 'text-accent' : 'text-faint group-hover:text-muted')} />
               )}
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[13px] font-medium">{name}</div>
@@ -134,6 +175,8 @@ export function Sidebar() {
             </button>
           )
         })}
+          </div>
+        ))}
       </div>
 
       <div className="flex items-center gap-1 border-t border-line p-2">

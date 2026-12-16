@@ -7,7 +7,7 @@ import { Badge, Button, Empty, IconButton, Input, Spinner, useContextMenu } from
 import { cx, fullDate, shortSha, timeAgo } from '../util'
 
 export function BranchesView() {
-  const { repo, rev, run, setModal } = useApp()
+  const { repo, rev, setModal, switchBranch } = useApp()
   const [branches, setBranches] = useState<Branch[] | null>(null)
   const [q, setQ] = useState('')
   const menu = useContextMenu()
@@ -27,33 +27,25 @@ export function BranchesView() {
   const branchMenu = (e: React.MouseEvent, b: Branch) => {
     const items = b.remote
       ? [
-          { label: 'Check out', icon: <ArrowRightLeft size={14} />, onClick: () => run(`Check out ${b.name}`, () => git.checkout(repo.path, b.name, true)) },
-          { label: `Merge into ${current}`, icon: <GitMerge size={14} />, disabled: !current, onClick: () => run(`Merge ${b.name}`, () => git.merge(repo.path, b.name), `Merged ${b.name}`) },
+          { label: 'Check out', icon: <ArrowRightLeft size={14} />, onClick: () => switchBranch(b.name, true) },
+          { label: `Merge into ${current}…`, icon: <GitMerge size={14} />, disabled: !current, onClick: () => setModal({ kind: 'merge', mode: 'merge', branch: b.name }) },
           { label: 'Create branch from here…', icon: <GitBranchPlus size={14} />, onClick: () => setModal({ kind: 'newBranch', from: b.name }) }
         ]
       : [
-          { label: 'Check out', icon: <ArrowRightLeft size={14} />, disabled: b.head, onClick: () => run(`Check out ${b.name}`, () => git.checkout(repo.path, b.name)) },
-          { label: `Merge into ${current}`, icon: <GitMerge size={14} />, disabled: b.head || !current, onClick: () => run(`Merge ${b.name}`, () => git.merge(repo.path, b.name), `Merged ${b.name} into ${current}`) },
-          { label: `Rebase ${current} onto this`, icon: <Layers size={14} />, disabled: b.head || !current, onClick: () => setModal({
-            kind: 'confirm', title: `Rebase ${current} onto ${b.name}?`, confirmLabel: 'Rebase',
-            message: `Your commits on ${current} will be replayed on top of ${b.name}. If ${current} is already pushed, you'll need to force push afterwards.`,
-            onConfirm: () => run('Rebase', () => git.rebase(repo.path, b.name), `Rebased onto ${b.name}`)
-          }) },
+          { label: 'Check out', icon: <ArrowRightLeft size={14} />, disabled: b.head, onClick: () => switchBranch(b.name, false) },
+          { label: `Merge into ${current}…`, icon: <GitMerge size={14} />, disabled: b.head || !current, onClick: () => setModal({ kind: 'merge', mode: 'merge', branch: b.name }) },
+          { label: `Rebase ${current} onto this…`, icon: <Layers size={14} />, disabled: b.head || !current, onClick: () => setModal({ kind: 'merge', mode: 'rebase', branch: b.name }) },
           { label: 'Create branch from here…', icon: <GitBranchPlus size={14} />, onClick: () => setModal({ kind: 'newBranch', from: b.name }) },
           { separator: true, label: '' },
           { label: 'Rename…', icon: <Pencil size={14} />, onClick: () => setModal({ kind: 'renameBranch', name: b.name }) },
-          { label: 'Delete…', icon: <Trash2 size={14} />, danger: true, disabled: b.head, onClick: () => setModal({
-            kind: 'confirm', title: `Delete branch ${b.name}?`, danger: true, confirmLabel: 'Delete branch',
-            message: 'The branch is removed locally. If it has commits that aren\'t merged anywhere, Ramify will refuse unless you force it from the terminal.',
-            onConfirm: () => run('Delete branch', () => git.deleteBranch(repo.path, b.name), `Deleted ${b.name}`)
-          }) }
+          { label: 'Delete…', icon: <Trash2 size={14} />, danger: true, onClick: () => setModal({ kind: 'deleteBranch', name: b.name }) }
         ]
     menu.open(e, items)
   }
 
   const Row = ({ b }: { b: Branch }) => (
     <div
-      onDoubleClick={() => !b.head && run(`Check out ${b.name}`, () => git.checkout(repo.path, b.name, b.remote))}
+      onDoubleClick={() => !b.head && switchBranch(b.name, b.remote)}
       onContextMenu={(e) => branchMenu(e, b)}
       className={cx('group flex h-12 items-center gap-3 border-b border-line/60 px-4', b.head ? 'bg-accent-soft' : 'hover:bg-hover')}
     >
@@ -76,12 +68,12 @@ export function BranchesView() {
       )}
       <div className="hidden gap-0.5 group-hover:flex">
         {!b.head && (
-          <IconButton title="Check out" onClick={() => run(`Check out ${b.name}`, () => git.checkout(repo.path, b.name, b.remote))}>
+          <IconButton title="Check out" onClick={() => switchBranch(b.name, b.remote)}>
             <ArrowRightLeft size={14} />
           </IconButton>
         )}
         {!b.head && current && (
-          <IconButton title={`Merge into ${current}`} onClick={() => run(`Merge ${b.name}`, () => git.merge(repo.path, b.name), `Merged ${b.name}`)}>
+          <IconButton title={`Merge into ${current}…`} onClick={() => setModal({ kind: 'merge', mode: 'merge', branch: b.name })}>
             <GitMerge size={14} />
           </IconButton>
         )}
@@ -157,12 +149,13 @@ export function StashesView() {
         {stashes?.map((s) => (
           <div key={s.sha} className="group flex h-14 items-center gap-3 border-b border-line/60 px-4 hover:bg-hover">
             <Archive size={15} className="text-faint" />
-            <div className="min-w-0 flex-1">
+            <button className="min-w-0 flex-1 text-left" title="See what's in it" onClick={() => setModal({ kind: 'stash', index: s.index })}>
               <div className="truncate text-[13px]">{s.message}</div>
               <div className="text-[11px] text-faint">
-                stash@{'{'}{s.index}{'}'} · {timeAgo(s.time)}
+                {s.branch ? `On ${s.branch}` : `stash@{${s.index}}`} · {timeAgo(s.time)}
               </div>
-            </div>
+            </button>
+            <Button size="sm" variant="ghost" onClick={() => setModal({ kind: 'stash', index: s.index })}>View</Button>
             <Button size="sm" onClick={() => run('Apply stash', () => git.stashApply(repo.path, s.index), 'Stash applied')}>
               Apply
             </Button>
