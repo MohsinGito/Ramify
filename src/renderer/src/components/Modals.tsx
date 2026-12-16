@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, ExternalLink, FolderOpen, LogIn, KeyRound, Lock, Search, Star, Terminal } from 'lucide-react'
-import type { DeviceCode, GhRepo, Identity } from '@shared/types'
+import type { DeviceCode, GhRepo } from '@shared/types'
 import { git, github } from '../api'
+import { ghTarget } from '../actions'
+import { CherryPickModal, ConflictsModal, CreateTagModal, DeleteBranchModal, MergeModal, SquashModal, StashModal, SwitchBranchModal } from './BranchModals'
+import { ChecksModal, CreatePrModal, ForkModal } from './GitHubModals'
+import { AboutModal, RepoSettingsModal, SettingsModal, ShortcutsModal } from './SettingsModals'
 import { useApp, type Modal as ModalT } from '../store'
 import { Avatar, Button, Field, Input, Modal, Segmented, Spinner, Textarea } from './ui'
 import { cx, errMsg, timeAgo } from '../util'
@@ -37,8 +41,10 @@ function CloneModal({ initialUrl }: { initialUrl?: string }) {
     if (!url.trim() || !dest) return
     setBusy(true)
     setError(null)
+    // "owner/repo" is short for the GitHub repository.
+    const full = /^[\w.-]+\/[\w.-]+$/.test(url.trim()) ? `https://github.com/${url.trim().replace(/\.git$/, '')}.git` : url.trim()
     try {
-      await git.clone(url.trim(), dest, token)
+      await git.clone(full, dest, token)
       if (dir !== settings.cloneDir) await saveSettings({ cloneDir: dir })
       await addRepo(dest)
       setModal(null)
@@ -109,7 +115,7 @@ function CloneModal({ initialUrl }: { initialUrl?: string }) {
           </>
         )
       ) : (
-        <Field label="Repository URL" hint="HTTPS or SSH, e.g. https://github.com/owner/repo or git@github.com:owner/repo.git">
+        <Field label="Repository URL" hint="HTTPS or SSH, e.g. https://github.com/owner/repo, git@github.com:owner/repo.git, or just owner/repo">
           <Input autoFocus value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/repo.git" onKeyDown={(e) => e.key === 'Enter' && clone()} />
         </Field>
       )}
@@ -129,14 +135,26 @@ function CloneModal({ initialUrl }: { initialUrl?: string }) {
 }
 
 // ─── Create ─────────────────────────────────────────────────────────────────
-function CreateModal() {
-  const { settings, addRepo } = useApp()
-  const [name, setName] = useState('')
-  const [dir, setDir] = useState(settings.cloneDir)
+function CreateModal({ path }: { path?: string }) {
+  const { settings, addRepo, token, user } = useApp()
+  const [name, setName] = useState(path ? (path.split(/[/\\]/).pop() ?? '') : '')
+  const [description, setDescription] = useState('')
+  const [dir, setDir] = useState(path ? path.replace(/[/\\][^/\\]*$/, '') : settings.cloneDir)
   const [readme, setReadme] = useState(true)
+  const [ignoreList, setIgnoreList] = useState<string[]>([])
+  const [licenses, setLicenses] = useState<{ key: string; name: string }[]>([])
+  const [ignore, setIgnore] = useState('')
+  const [license, setLicense] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const dest = name.trim() ? joinPath(dir, name.trim()) : ''
+
+  // GitHub has the .gitignore and license templates; without sign-in these two lists are hidden.
+  useEffect(() => {
+    if (!token) return
+    github.gitignoreTemplates(token).then(setIgnoreList).catch(() => {})
+    github.licenses(token).then(setLicenses).catch(() => {})
+  }, [token])
 
   const create = async () => {
     if (!dest) return
@@ -144,9 +162,14 @@ function CreateModal() {
     setError(null)
     try {
       await git.init(dest)
-      if (readme) {
-        // Write a README through the core by creating an initial commit with git.
-        await window.ramify.invoke('repo.writeFile', { path: dest, file: 'README.md', content: `# ${name.trim()}\n` })
+      if (readme) await git.writeFile(dest, 'README.md', `# ${name.trim()}\n${description.trim() ? `\n${description.trim()}\n` : ''}`)
+      if (ignore && token) await git.writeFile(dest, '.gitignore', (await github.gitignore(token, ignore)).source)
+      if (license && token) {
+        const text = (await github.license(token, license)).body
+        const holder = user?.name ?? user?.login ?? ''
+        await git.writeFile(dest, 'LICENSE', text.replace(/\[year\]|\[yyyy\]/g, String(new Date().getFullYear())).replace(/\[fullname\]|\[name of copyright owner\]/g, holder))
+      }
+      if (readme || ignore || license) {
         await git.stageAll(dest)
         await git.commit(dest, 'Initial commit')
       }
@@ -174,6 +197,9 @@ function CreateModal() {
         <Field label="Name">
           <Input autoFocus value={name} onChange={(e) => setName(e.target.value.replace(/[/\\]/g, ''))} placeholder="my-project" onKeyDown={(e) => e.key === 'Enter' && create()} />
         </Field>
+        <Field label="Description (optional)">
+          <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What it's for, in a sentence" />
+        </Field>
         <Field label="Location" hint={dest && <span className="font-mono">{dest}</span>}>
           <div className="flex gap-2">
             <Input value={dir} onChange={(e) => setDir(e.target.value)} />
@@ -184,8 +210,24 @@ function CreateModal() {
         </Field>
         <label className="flex cursor-pointer items-center gap-2 text-[13px]">
           <input type="checkbox" checked={readme} onChange={(e) => setReadme(e.target.checked)} className="accent-[var(--accent)]" />
-          Add a README and make the first commit
+          Start with a README
         </label>
+        {token && (
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Git ignore">
+              <select value={ignore} onChange={(e) => setIgnore(e.target.value)} className="h-8 w-full rounded-md border border-line bg-bg px-2 text-[13px] outline-none focus:border-accent">
+                <option value="">None</option>
+                {ignoreList.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </Field>
+            <Field label="License">
+              <select value={license} onChange={(e) => setLicense(e.target.value)} className="h-8 w-full rounded-md border border-line bg-bg px-2 text-[13px] outline-none focus:border-accent">
+                <option value="">None</option>
+                {licenses.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
+              </select>
+            </Field>
+          </div>
+        )}
       </div>
       <ErrorText error={error} />
     </Modal>
@@ -333,88 +375,6 @@ function AccountModal() {
   )
 }
 
-// ─── Settings ───────────────────────────────────────────────────────────────
-function SettingsModal() {
-  const { settings, saveSettings, repo } = useApp()
-  const [identity, setIdentity] = useState<Identity>({ name: '', email: '' })
-  const [clientId, setClientId] = useState(settings.githubClientId)
-  const [cloneDir, setCloneDir] = useState(settings.cloneDir)
-  const [version, setVersion] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    git.identity(repo?.path ?? '').then(setIdentity).catch(() => {})
-    window.ramify.coreVersion().then(setVersion)
-  }, [repo?.path])
-
-  const save = async () => {
-    setSaving(true)
-    setError(null)
-    try {
-      if (identity.name?.trim() && identity.email?.trim()) await git.setIdentity(repo?.path ?? '', identity.name.trim(), identity.email.trim())
-      await saveSettings({ githubClientId: clientId.trim(), cloneDir: cloneDir.trim() })
-      close()
-    } catch (e) {
-      setError(errMsg(e))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <Modal
-      title="Settings"
-      onClose={close}
-      width={540}
-      footer={
-        <>
-          <span className="mr-auto self-center font-mono text-[11px] text-faint">Ramify {window.ramify.appVersion} · {version}</span>
-          <Button variant="ghost" onClick={close}>Cancel</Button>
-          <Button variant="primary" loading={saving} onClick={save}>Save</Button>
-        </>
-      }
-    >
-      <div className="space-y-5">
-        <section className="space-y-3">
-          <h3 className="text-[11px] font-semibold tracking-wider text-faint uppercase">Appearance</h3>
-          <div className="flex items-center justify-between">
-            <span className="text-[13px]">Theme</span>
-            <Segmented value={settings.theme} onChange={(theme) => saveSettings({ theme })} options={[{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }, { value: 'system', label: 'System' }]} />
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[13px]">Diff layout</span>
-            <Segmented value={settings.diffMode} onChange={(diffMode) => saveSettings({ diffMode })} options={[{ value: 'unified', label: 'Unified' }, { value: 'split', label: 'Split' }]} />
-          </div>
-        </section>
-        <section className="space-y-3">
-          <h3 className="text-[11px] font-semibold tracking-wider text-faint uppercase">Git identity (global)</h3>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Name"><Input value={identity.name ?? ''} onChange={(e) => setIdentity({ ...identity, name: e.target.value })} /></Field>
-            <Field label="Email"><Input value={identity.email ?? ''} onChange={(e) => setIdentity({ ...identity, email: e.target.value })} /></Field>
-          </div>
-        </section>
-        <section className="space-y-3">
-          <h3 className="text-[11px] font-semibold tracking-wider text-faint uppercase">Defaults</h3>
-          <Field label="Clone directory">
-            <div className="flex gap-2">
-              <Input value={cloneDir} onChange={(e) => setCloneDir(e.target.value)} />
-              <Button onClick={async () => { const d = await window.ramify.pickFolder(); if (d) setCloneDir(d) }}><FolderOpen size={14} /></Button>
-            </div>
-          </Field>
-          <Field
-            label="GitHub OAuth App client ID"
-            hint={<>Optional, enables “Sign in with browser”. Create an OAuth App with <b>Device Flow</b> enabled at github.com/settings/developers.</>}
-          >
-            <Input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="Ov23li…" />
-          </Field>
-        </section>
-      </div>
-      <ErrorText error={error} />
-    </Modal>
-  )
-}
-
 // ─── Branches ───────────────────────────────────────────────────────────────
 function NewBranchModal({ from }: { from?: string }) {
   const { repo, run } = useApp()
@@ -467,75 +427,13 @@ function RenameBranchModal({ name: from }: { name: string }) {
 }
 
 // ─── GitHub: PR / issue / publish ───────────────────────────────────────────
-function CreatePrModal() {
-  const { repo, token } = useApp()
-  const [title, setTitle] = useState('')
-  const [body, setBody] = useState('')
-  const [base, setBase] = useState('')
-  const [draft, setDraft] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const gh = repo?.github
-
-  useEffect(() => {
-    if (!gh || !token || !repo) return
-    github.repo(token, gh.owner, gh.repo).then((r) => setBase(r.default_branch)).catch(() => setBase('main'))
-    git.lastMessage(repo.path).then((m) => setTitle((t) => t || (m?.split('\n')[0] ?? repo.branch ?? '')))
-  }, [gh?.owner, gh?.repo, token, repo, gh])
-
-  if (!repo || !gh || !token) return null
-  const create = async () => {
-    setBusy(true)
-    setError(null)
-    try {
-      if (!repo.upstream || repo.ahead > 0) await git.push(repo.path, token)
-      const pr = await github.createPull(token, gh.owner, gh.repo, { title, body, head: repo.branch!, base, draft })
-      useApp.getState().toast('ok', `Opened pull request #${pr.number}`)
-      window.ramify.openExternal(pr.html_url)
-      close()
-      useApp.getState().refresh(true)
-    } catch (e) {
-      setError(errMsg(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <Modal
-      title="Open a pull request"
-      onClose={close}
-      width={560}
-      footer={
-        <>
-          <label className="mr-auto flex cursor-pointer items-center gap-2 self-center text-[13px]">
-            <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} className="accent-[var(--accent)]" /> Draft
-          </label>
-          <Button variant="ghost" onClick={close}>Cancel</Button>
-          <Button variant="primary" loading={busy} disabled={!title.trim() || !base} onClick={create}>Create pull request</Button>
-        </>
-      }
-    >
-      <div className="mb-3 flex items-center gap-2 font-mono text-xs text-muted">
-        <span className="rounded bg-raised px-1.5 py-0.5">{repo.branch}</span> →
-        <input value={base} onChange={(e) => setBase(e.target.value)} className="w-40 rounded border border-line bg-bg px-1.5 py-0.5 outline-none focus:border-accent" />
-        {(!repo.upstream || repo.ahead > 0) && <span className="font-sans text-faint">(branch will be pushed first)</span>}
-      </div>
-      <div className="space-y-3">
-        <Field label="Title"><Input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
-        <Field label="Description"><Textarea rows={8} value={body} onChange={(e) => setBody(e.target.value)} placeholder="What does this change, and why?" /></Field>
-      </div>
-      <ErrorText error={error} />
-    </Modal>
-  )
-}
-
 function NewIssueModal() {
   const { repo, token } = useApp()
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const gh = repo?.github
+  const gh = ghTarget(repo)
   if (!gh || !token) return null
   const create = async () => {
     setBusy(true)
@@ -565,8 +463,13 @@ function PublishModal() {
   const [name, setName] = useState(repo?.name ?? '')
   const [description, setDescription] = useState('')
   const [priv, setPriv] = useState(true)
+  const [org, setOrg] = useState('')
+  const [orgs, setOrgs] = useState<{ login: string }[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    if (token) github.orgs(token).then(setOrgs).catch(() => {})
+  }, [token])
   if (!repo) return null
   if (!token)
     return (
@@ -579,9 +482,10 @@ function PublishModal() {
     setBusy(true)
     setError(null)
     try {
-      const gh = await github.createRepo(token, { name, description, private: priv })
+      const gh = await github.createRepo(token, { name, description, private: priv, org })
       await git.addRemote(repo.path, 'origin', gh.clone_url)
-      if (!repo.unborn) await git.push(repo.path, token)
+      await useApp.getState().refresh(true)
+      if (!repo.unborn) await useApp.getState().push()
       useApp.getState().toast('ok', `Published to ${gh.full_name}`)
       close()
       useApp.getState().refresh(true)
@@ -596,6 +500,14 @@ function PublishModal() {
       <div className="space-y-3">
         <Field label="Name"><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
         <Field label="Description"><Input value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+        {orgs.length > 0 && (
+          <Field label="Organization">
+            <select value={org} onChange={(e) => setOrg(e.target.value)} className="h-8 w-full rounded-md border border-line bg-bg px-2 text-[13px] outline-none focus:border-accent">
+              <option value="">None (your own account)</option>
+              {orgs.map((o) => <option key={o.login} value={o.login}>{o.login}</option>)}
+            </select>
+          </Field>
+        )}
         <label className="flex cursor-pointer items-center gap-2 text-[13px]">
           <input type="checkbox" checked={priv} onChange={(e) => setPriv(e.target.checked)} className="accent-[var(--accent)]" />
           Keep this repository private
@@ -615,11 +527,12 @@ function ConfirmModal({ m }: { m: Extract<ModalT, { kind: 'confirm' }> }) {
       footer={
         <>
           <Button variant="ghost" onClick={close}>Cancel</Button>
+          {m.alt && <Button onClick={() => { close(); m.alt!.onClick() }}>{m.alt.label}</Button>}
           <Button autoFocus variant={m.danger ? 'danger' : 'primary'} onClick={() => { close(); m.onConfirm() }}>{m.confirmLabel}</Button>
         </>
       }
     >
-      <p className="text-[13px] leading-relaxed text-muted">{m.message}</p>
+      <div className="text-[13px] leading-relaxed text-muted">{m.message}</div>
     </Modal>
   )
 }
@@ -629,14 +542,27 @@ export function Modals() {
   if (!modal) return null
   switch (modal.kind) {
     case 'clone': return <CloneModal initialUrl={modal.url} />
-    case 'create': return <CreateModal />
+    case 'create': return <CreateModal path={modal.path} />
     case 'account': return <AccountModal />
-    case 'settings': return <SettingsModal />
+    case 'settings': return <SettingsModal section={modal.section} />
+    case 'repoSettings': return <RepoSettingsModal />
+    case 'about': return <AboutModal />
+    case 'shortcuts': return <ShortcutsModal />
     case 'newBranch': return <NewBranchModal from={modal.from} />
     case 'renameBranch': return <RenameBranchModal name={modal.name} />
+    case 'deleteBranch': return <DeleteBranchModal name={modal.name} />
+    case 'switchBranch': return <SwitchBranchModal name={modal.name} remote={modal.remote} />
+    case 'merge': return <MergeModal mode={modal.mode} branch={modal.branch} />
     case 'createPr': return <CreatePrModal />
     case 'newIssue': return <NewIssueModal />
     case 'publish': return <PublishModal />
+    case 'fork': return <ForkModal />
+    case 'checks': return <ChecksModal />
+    case 'conflicts': return <ConflictsModal />
+    case 'createTag': return <CreateTagModal sha={modal.sha} />
+    case 'squash': return <SquashModal shas={modal.shas} target={modal.target} />
+    case 'cherryPick': return <CherryPickModal shas={modal.shas} />
+    case 'stash': return <StashModal index={modal.index} />
     case 'confirm': return <ConfirmModal m={modal} />
     case 'palette': return null
   }

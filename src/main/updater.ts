@@ -6,6 +6,14 @@ const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 
 let state: UpdateState = { kind: 'none' }
 
+/** Help → About → Check for updates. Resolves with where things stand afterwards. */
+export async function checkForUpdates(): Promise<UpdateState> {
+  if (!app.isPackaged || process.env.RAMIFY_DISABLE_UPDATES === '1') return state
+  if (state.kind === 'downloading' || state.kind === 'ready') return state
+  await autoUpdater.checkForUpdates().catch((err: unknown) => console.error('[updater]', err))
+  return state
+}
+
 /** Tell every window where the update is (the sidebar's Update button and restart prompt). */
 function set(next: UpdateState) {
   state = next

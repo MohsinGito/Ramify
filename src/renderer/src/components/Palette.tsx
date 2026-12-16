@@ -1,10 +1,30 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowDown, ArrowUp, Download, FolderGit2, GitBranchPlus, History, Moon, RefreshCw, Search, Settings, FileDiff, GitBranch, Archive, GitPullRequest, CircleDot, Code2, TerminalSquare } from 'lucide-react'
-import { git } from '../api'
-import { useApp, type View } from '../store'
+import { ArrowDown, ArrowUp, Download, FolderGit2, GitBranchPlus, History, Moon, RefreshCw, Search, Settings, FileDiff, GitBranch, Archive, GitPullRequest, CircleDot, Code2, TerminalSquare, Command, GitMerge, ExternalLink } from 'lucide-react'
+import { ACTIONS, runAction } from '../actions'
+import { useApp } from '../store'
 import { Kbd } from './ui'
 import { cx } from '../util'
+
+const ICONS: Record<string, React.ReactNode> = {
+  'view-changes': <FileDiff size={14} />,
+  'view-history': <History size={14} />,
+  'view-branches': <GitBranch size={14} />,
+  'view-stashes': <Archive size={14} />,
+  'view-pulls': <GitPullRequest size={14} />,
+  'view-issues': <CircleDot size={14} />,
+  fetch: <RefreshCw size={14} />,
+  pull: <ArrowDown size={14} />,
+  push: <ArrowUp size={14} />,
+  'new-branch': <GitBranchPlus size={14} />,
+  merge: <GitMerge size={14} />,
+  editor: <Code2 size={14} />,
+  terminal: <TerminalSquare size={14} />,
+  clone: <Download size={14} />,
+  'add-local': <FolderGit2 size={14} />,
+  'view-github': <ExternalLink size={14} />,
+  settings: <Settings size={14} />
+}
 
 interface Cmd {
   id: string
@@ -21,30 +41,14 @@ export function Palette({ onClose }: { onClose(): void }) {
 
   const commands = useMemo<Cmd[]>(() => {
     const repo = s.repo
-    const view = (v: View, label: string, icon: React.ReactNode, key: string): Cmd => ({ id: 'view:' + v, label: `Go to ${label}`, hint: key, icon, run: () => s.setView(v) })
-    const list: Cmd[] = []
-    if (repo) {
-      list.push(
-        view('changes', 'Changes', <FileDiff size={14} />, 'Ctrl 1'),
-        view('history', 'History', <History size={14} />, 'Ctrl 2'),
-        view('branches', 'Branches', <GitBranch size={14} />, 'Ctrl 3'),
-        view('stashes', 'Stashes', <Archive size={14} />, 'Ctrl 4'),
-        view('pulls', 'Pull requests', <GitPullRequest size={14} />, 'Ctrl 5'),
-        view('issues', 'Issues', <CircleDot size={14} />, 'Ctrl 6'),
-        { id: 'fetch', label: 'Fetch', icon: <RefreshCw size={14} />, hint: 'Ctrl Shift F', run: () => s.run('Fetch', () => git.fetch(repo.path, s.token)) },
-        { id: 'pull', label: 'Pull', icon: <ArrowDown size={14} />, hint: 'Ctrl Shift L', run: () => s.run('Pull', () => git.pull(repo.path, s.token), 'Pulled') },
-        { id: 'push', label: 'Push', icon: <ArrowUp size={14} />, hint: 'Ctrl Shift P', run: () => s.run('Push', () => git.push(repo.path, s.token), 'Pushed') },
-        { id: 'branch', label: 'New branch…', icon: <GitBranchPlus size={14} />, hint: 'Ctrl Shift N', run: () => s.setModal({ kind: 'newBranch' }) },
-        { id: 'editor', label: 'Open in editor', icon: <Code2 size={14} />, run: () => window.ramify.openInEditor(repo.path) },
-        { id: 'terminal', label: 'Open in terminal', icon: <TerminalSquare size={14} />, run: () => window.ramify.openTerminal(repo.path) }
-      )
-    }
-    list.push(
-      { id: 'clone', label: 'Clone repository…', icon: <Download size={14} />, run: () => s.setModal({ kind: 'clone' }) },
-      { id: 'add', label: 'Add local repository…', icon: <FolderGit2 size={14} />, run: async () => { const d = await window.ramify.pickFolder(); if (d) s.addRepo(d) } },
-      { id: 'theme', label: `Switch to ${s.settings.theme === 'light' ? 'dark' : 'light'} theme`, icon: <Moon size={14} />, run: () => s.saveSettings({ theme: s.settings.theme === 'light' ? 'dark' : 'light' }) },
-      { id: 'settings', label: 'Settings', icon: <Settings size={14} />, hint: 'Ctrl ,', run: () => s.setModal({ kind: 'settings' }) }
-    )
+    const list: Cmd[] = ACTIONS.filter((a) => !a.needs || (a.needs === 'repo' ? repo : repo?.github)).map((a) => ({
+      id: a.id,
+      label: a.label,
+      hint: a.keys,
+      icon: ICONS[a.id] ?? <Command size={14} />,
+      run: () => runAction(a.id)
+    }))
+    list.push({ id: 'theme', label: `Switch to ${s.settings.theme === 'light' ? 'dark' : 'light'} theme`, icon: <Moon size={14} />, run: () => s.saveSettings({ theme: s.settings.theme === 'light' ? 'dark' : 'light' }) })
     for (const r of s.settings.repos) {
       if (r !== repo?.path) list.push({ id: 'repo:' + r, label: `Switch to ${r.split(/[/\\]/).pop()}`, hint: r, icon: <FolderGit2 size={14} />, run: () => s.openRepo(r) })
     }

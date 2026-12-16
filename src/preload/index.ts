@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { RamifyBridge, UpdateState } from '@shared/types'
 
 const api: RamifyBridge = {
@@ -14,6 +14,25 @@ const api: RamifyBridge = {
   showInFolder: (p) => ipcRenderer.invoke('shell:showInFolder', p),
   openInEditor: (p) => ipcRenderer.invoke('shell:editor', p),
   openTerminal: (p) => ipcRenderer.invoke('shell:terminal', p),
+  findApps: () => ipcRenderer.invoke('apps:find'),
+  pickProgram: () => ipcRenderer.invoke('dialog:program'),
+  trashCopies: (repo, files) => ipcRenderer.invoke('trash:copies', repo, files),
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  notify: (title, body) => void ipcRenderer.invoke('app:notify', title, body),
+  log: (line) => void ipcRenderer.invoke('app:log', line),
+  showLogs: () => ipcRenderer.invoke('app:showLogs'),
+  menuState: (state) => ipcRenderer.send('menu:state', state),
+  onMenu: (cb) => {
+    const listener = (_e: unknown, action: string) => cb(action)
+    ipcRenderer.on('menu', listener)
+    return () => ipcRenderer.removeListener('menu', listener)
+  },
+  onFocus: (cb) => {
+    const listener = () => cb()
+    ipcRenderer.on('app:focus', listener)
+    return () => ipcRenderer.removeListener('app:focus', listener)
+  },
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
   homeDir: () => ipcRenderer.invoke('os:home'),
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),

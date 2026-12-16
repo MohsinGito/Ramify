@@ -122,12 +122,13 @@ Ramify offers three ways to sign in:
 | `Ctrl+K` | Command palette |
 | `Ctrl+1` … `Ctrl+6` | Changes / History / Branches / Stashes / Pull requests / Issues |
 | `Ctrl+Enter` | Commit |
-| `Ctrl+Shift+P` / `L` / `F` | Push / Pull / Fetch |
+| `Ctrl+P` / `Ctrl+Shift+P` / `Ctrl+Shift+T` | Push / Pull / Fetch |
 | `Ctrl+Shift+N` | New branch |
 | `Ctrl+Shift+O` | Clone |
 | `Ctrl+,` | Settings |
+| `Ctrl+/` | The full list of shortcuts |
 
-Set `RAMIFY_EDITOR` to choose the editor that “Open in editor” launches. By default Ramify tries VS Code, VSCodium, Cursor, Zed and Sublime, in that order.
+The shortcuts match GitHub Desktop's. Pick the editor and terminal Ramify opens in *Settings → Integrations*.
 
 ## License
 

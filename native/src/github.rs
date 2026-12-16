@@ -161,10 +161,120 @@ pub async fn dispatch(cmd: &str, a: Value) -> Res<Value> {
         "github.repo" => get_api(&token()?, &format!("/repos/{}", slug()?)).await,
         "github.pulls" => {
             let state: String = opt(&a, "state")?.unwrap_or_else(|| "open".into());
+            // `head` ("owner:branch") narrows the list to one branch's pull requests.
+            let head = opt::<String>(&a, "head")?
+                .map(|h| format!("&head={}", enc(&h)))
+                .unwrap_or_default();
             paged(
                 &token()?,
-                &format!("/repos/{}/pulls?state={}", slug()?, enc(&state)),
+                &format!("/repos/{}/pulls?state={}{head}", slug()?, enc(&state)),
                 2,
+            )
+            .await
+        }
+        "github.reviews" => {
+            get_api(
+                &token()?,
+                &format!(
+                    "/repos/{}/pulls/{}/reviews?per_page=100",
+                    slug()?,
+                    get::<u64>(&a, "number")?
+                ),
+            )
+            .await
+        }
+        "github.contributors" => {
+            get_api(
+                &token()?,
+                &format!("/repos/{}/contributors?per_page=100", slug()?),
+            )
+            .await
+        }
+        "github.userByLogin" => {
+            get_api(
+                &token()?,
+                &format!("/users/{}", enc(&get::<String>(&a, "login")?)),
+            )
+            .await
+        }
+        "github.branch" => {
+            get_api(
+                &token()?,
+                &format!(
+                    "/repos/{}/branches/{}",
+                    slug()?,
+                    enc(&get::<String>(&a, "branch")?)
+                ),
+            )
+            .await
+        }
+        "github.runs" => {
+            get_api(
+                &token()?,
+                &format!(
+                    "/repos/{}/actions/runs?per_page=100&head_sha={}",
+                    slug()?,
+                    enc(&get::<String>(&a, "sha")?)
+                ),
+            )
+            .await
+        }
+        "github.job" => {
+            get_api(
+                &token()?,
+                &format!("/repos/{}/actions/jobs/{}", slug()?, get::<u64>(&a, "id")?),
+            )
+            .await
+        }
+        "github.rerunFailed" => {
+            api(
+                &token()?,
+                Method::POST,
+                &format!(
+                    "/repos/{}/actions/runs/{}/rerun-failed-jobs",
+                    slug()?,
+                    get::<u64>(&a, "runId")?
+                ),
+                None,
+            )
+            .await
+        }
+        "github.rerunJob" => {
+            api(
+                &token()?,
+                Method::POST,
+                &format!(
+                    "/repos/{}/actions/jobs/{}/rerun",
+                    slug()?,
+                    get::<u64>(&a, "jobId")?
+                ),
+                None,
+            )
+            .await
+        }
+        "github.fork" => {
+            api(
+                &token()?,
+                Method::POST,
+                &format!("/repos/{}/forks", slug()?),
+                None,
+            )
+            .await
+        }
+        "github.orgs" => paged(&token()?, "/user/orgs", 2).await,
+        "github.gitignoreTemplates" => get_api(&token()?, "/gitignore/templates").await,
+        "github.gitignore" => {
+            get_api(
+                &token()?,
+                &format!("/gitignore/templates/{}", enc(&get::<String>(&a, "name")?)),
+            )
+            .await
+        }
+        "github.licenses" => get_api(&token()?, "/licenses").await,
+        "github.license" => {
+            get_api(
+                &token()?,
+                &format!("/licenses/{}", enc(&get::<String>(&a, "key")?)),
             )
             .await
         }
@@ -240,7 +350,11 @@ pub async fn dispatch(cmd: &str, a: Value) -> Res<Value> {
                 "description": opt::<String>(&a, "description")?.unwrap_or_default(),
                 "private": opt::<bool>(&a, "private")?.unwrap_or(true),
             });
-            api(&token()?, Method::POST, "/user/repos", Some(body)).await
+            let url = match opt::<String>(&a, "org")?.filter(|o| !o.is_empty()) {
+                Some(org) => format!("/orgs/{}/repos", enc(&org)),
+                None => "/user/repos".into(),
+            };
+            api(&token()?, Method::POST, &url, Some(body)).await
         }
         _ => Err(AppError(format!("unknown command `{cmd}`"))),
     }

@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { CircleDot, CircleCheck, LogIn, GitPullRequest, GitPullRequestDraft, MessageSquare, Plus, RefreshCw, ArrowRightLeft, ExternalLink } from 'lucide-react'
 import type { GhIssue, GhLabel, GhPull } from '@shared/types'
 import { git, github } from '../api'
+import { ghTarget } from '../actions'
 import { useApp } from '../store'
+import { CheckIcon, tally } from './Toolbar'
 import { Avatar, Button, Empty, IconButton, Segmented, Spinner } from './ui'
 import { errMsg, timeAgo } from '../util'
 
@@ -27,7 +29,7 @@ function useGhList<T>(loader: (token: string, owner: string, repo: string, state
   const [items, setItems] = useState<T[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
-  const gh = repo?.github
+  const gh = ghTarget(repo)
   useEffect(() => {
     if (!gh || !token) return
     let alive = true
@@ -39,7 +41,7 @@ function useGhList<T>(loader: (token: string, owner: string, repo: string, state
     return () => {
       alive = false
     }
-  }, [gh?.owner, gh?.repo, token, state, tick, gh, loader])
+  }, [gh?.owner, gh?.repo, token, state, tick, loader])
   return { items, error, reload: () => setTick((t) => t + 1) }
 }
 
@@ -78,7 +80,7 @@ function ListShell({ title, state, setState, onReload, onNew, newLabel, children
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-panel px-4">
         <span className="text-[13px] font-semibold">{title}</span>
-        <span className="text-xs text-faint">{repo?.github?.owner}/{repo?.github?.repo}</span>
+        <span className="text-xs text-faint">{ghTarget(repo)?.owner}/{ghTarget(repo)?.repo}</span>
         <Segmented value={state} onChange={setState} options={[{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }, { value: 'all', label: 'All' }]} />
         <div className="flex-1" />
         <IconButton title="Refresh" onClick={onReload}>
@@ -101,6 +103,17 @@ export function PullsView() {
   )
 }
 
+/** How a pull request's checks are doing, loaded when its row shows. */
+function PullChecks({ sha }: { sha: string }) {
+  const { repo, token } = useApp()
+  const [state, setState] = useState<'failure' | 'pending' | 'success' | null>(null)
+  const t = ghTarget(repo)
+  useEffect(() => {
+    if (token && t) github.checks(token, t, sha).then((c) => setState(c.check_runs.length ? tally(c.check_runs).state : null)).catch(() => {})
+  }, [token, t?.owner, t?.repo, sha])
+  return state ? <span title={`Checks: ${state === 'success' ? 'passed' : state === 'failure' ? 'failed' : 'running'}`}><CheckIcon state={state} size={13} /></span> : null
+}
+
 function PullsList() {
   const { repo, run, token, setModal } = useApp()
   const [state, setState] = useState('open')
@@ -118,6 +131,7 @@ function PullsList() {
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button className="text-left text-[13px] font-medium hover:text-accent" onClick={() => window.ramify.openExternal(p.html_url)}>{p.title}</button>
+                {p.state === 'open' && <PullChecks sha={p.head.sha} />}
                 <Labels labels={p.labels} />
               </div>
               <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-faint">
