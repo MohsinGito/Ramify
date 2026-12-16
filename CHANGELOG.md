@@ -3,7 +3,7 @@
 What changed in each version of Ramify, newest first. Downloads are on the
 [Releases page](https://github.com/MohsinGito/Ramify/releases).
 
-## Unreleased
+## 0.3.0
 
 - Changes: one list with a tick box per file. Every changed file starts ticked: untick what you want to leave out, or click single lines in the diff to pick just those.
 - Changes: select several files at once and right-click for discard, ignore, copy paths, open in editor and more.
