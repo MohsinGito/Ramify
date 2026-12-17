@@ -6,10 +6,10 @@ import {
 import type { ChangeKind, FileDiff, FileStatus, Identity, Stash } from '@shared/types'
 import { git, github } from '../api'
 import { currentPull, ghTarget, openInEditor, runAction } from '../actions'
-import { useApp } from '../store'
-import { DiffPane, useDiffView, type Picking } from './DiffView'
+import { useApp, type LeftOut } from '../store'
+import { DiffPane, lineKey, useDiffView, type Picking } from './DiffView'
 import { Avatar, Button, Checkbox, Empty, IconButton, Keys, Textarea, useContextMenu, type MenuItem } from './ui'
-import { cx, errMsg, splitPath, timeAgo } from '../util'
+import { cx, errMsg, same, splitPath, timeAgo } from '../util'
 
 const ICON: Record<ChangeKind, { icon: typeof SquarePlus; cls: string; label: string }> = {
   added: { icon: SquarePlus, cls: 'text-add', label: 'New' },
@@ -34,8 +34,38 @@ const kindOf = (f: FileStatus): ChangeKind => {
   const k = [f.unstaged, f.staged].filter(Boolean) as ChangeKind[]
   return k.find((x) => x === 'deleted') ?? k.find((x) => x === 'untracked' || x === 'added') ?? k[0] ?? 'modified'
 }
-const tickOf = (f: FileStatus): 'on' | 'off' | 'some' => (f.staged ? (f.unstaged ? 'some' : 'on') : 'off')
+const tickOf = (f: FileStatus, leftOut: LeftOut): 'on' | 'off' | 'some' => (!leftOut[f.path] ? 'on' : leftOut[f.path] === true ? 'off' : 'some')
 const pathsOf = (f: FileStatus) => [f.path, ...(f.oldPath ? [f.oldPath] : [])]
+
+/**
+ * A name for each changed line of a file, by its line key. The name is the line's text and which
+ * of the lines with that text it is, so it still fits when the file changes somewhere else.
+ */
+function lineNames(diff: FileDiff): Map<string, string> {
+  const seen = new Map<string, number>()
+  const names = new Map<string, string>()
+  for (const l of diff.hunks.flatMap((h) => h.lines)) {
+    if (l.kind !== 'add' && l.kind !== 'del') continue
+    const text = (l.kind === 'add' ? '+' : '-') + l.text
+    const nth = seen.get(text) ?? 0
+    seen.set(text, nth + 1)
+    names.set(lineKey(l), `${text}\n${nth}`)
+  }
+  return names
+}
+
+/** Tell Git what's ticked, as GitHub Desktop does: only now, right before the commit. */
+async function stageTicked(path: string, files: FileStatus[], leftOut: LeftOut) {
+  await git.unstageAll(path)
+  await git.stage(path, files.filter((f) => !leftOut[f.path]).flatMap(pathsOf))
+  for (const f of files) {
+    const out = leftOut[f.path]
+    if (!out || out === true) continue
+    const diff = await git.fileDiff(path, f.path, { ignoreWhitespace: false, context: 0 })
+    if (f.oldPath) await git.stage(path, [f.oldPath])
+    await git.setLines(path, f.path, diff ? [...lineNames(diff)].filter(([, name]) => !out.includes(name)).map(([key]) => key) : [])
+  }
+}
 
 /** "src/…/deep/file.ts": the folder is shortened in the middle when long, the name never is. */
 function PathLabel({ path, struck }: { path: string; struck?: boolean }) {
@@ -119,7 +149,7 @@ function CoAuthors({ value, onChange }: { value: CoAuthor[]; onChange(v: CoAutho
 }
 
 function CommitBox({ files }: { files: FileStatus[] }) {
-  const { repo, run, setModal, user, token, amendNext, focusSummary, set, markRewritten } = useApp()
+  const { repo, run, setModal, user, token, amendNext, focusSummary, set, markRewritten, modal, leftOut, setLeftOut } = useApp()
   const [summary, setSummary] = useState('')
   const [body, setBody] = useState('')
   const [amend, setAmend] = useState(false)
@@ -127,15 +157,23 @@ function CommitBox({ files }: { files: FileStatus[] }) {
   const [coAuthors, setCoAuthors] = useState<CoAuthor[] | null>(null)
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [who, setWho] = useState(false)
-  const [last, setLast] = useState<{ sha: string; summary: string; time: number } | null>(null)
-  const [hookError, setHookError] = useState<string | null>(null)
+  const [last, setLast] = useState<{ sha: string; summary: string; body: string; coAuthors: CoAuthor[] | null; time: number } | null>(null)
+  const [failure, setFailure] = useState<{ text: string; hooks: boolean } | null>(null)
+  const [committing, setCommitting] = useState(false)
+  // The guard against a second press, which can land before the screen has redrawn.
+  const inFlight = useRef(false)
   const [protectedBranch, setProtectedBranch] = useState(false)
   const summaryRef = useRef<HTMLInputElement>(null)
   const gear = useContextMenu()
+  // What was typed before "Amend" swapped in the last commit's message, to give back afterwards.
+  const typed = useRef({ summary, body })
+  if (!amend) typed.current = { summary, body }
 
+  // The name and email can change in the settings windows, so look again when one closes.
+  const modalOpen = !!modal
   useEffect(() => {
     if (repo) git.identity(repo.path).then(setIdentity).catch(() => setIdentity(null))
-  }, [repo?.path, repo])
+  }, [repo?.path, modalOpen])
 
   // Keep drafts per repo so switching repos doesn't lose a message.
   const draftKey = repo ? `ramify:draft:${repo.path}` : ''
@@ -146,11 +184,11 @@ function CommitBox({ files }: { files: FileStatus[] }) {
     setBody(d.body ?? '')
     setAmend(false)
     setLast(null)
-    setHookError(null)
+    setFailure(null)
   }, [draftKey])
   useEffect(() => {
-    if (draftKey) localStorage.setItem(draftKey, JSON.stringify({ summary, body }))
-  }, [draftKey, summary, body])
+    if (draftKey && !amend) localStorage.setItem(draftKey, JSON.stringify({ summary, body }))
+  }, [draftKey, summary, body, amend])
 
   useEffect(() => {
     if (focusSummary) summaryRef.current?.focus()
@@ -167,6 +205,11 @@ function CommitBox({ files }: { files: FileStatus[] }) {
     }
     summaryRef.current?.focus()
   }, [repo])
+  const stopAmend = () => {
+    setAmend(false)
+    setSummary(typed.current.summary)
+    setBody(typed.current.body)
+  }
   useEffect(() => {
     if (amendNext) {
       set({ amendNext: false })
@@ -183,37 +226,47 @@ function CommitBox({ files }: { files: FileStatus[] }) {
   }, [gh?.owner, gh?.repo, token, repo?.branch, repo?.unborn])
 
   if (!repo) return null
-  const ticked = files.filter((f) => f.staged && !f.conflicted)
+  const ticked = files.filter((f) => !f.conflicted && leftOut[f.path] !== true)
   const missingIdentity = identity && (!identity.name || !identity.email)
   const canCommit = (summary.trim().length > 0 || amend) && (ticked.length > 0 || amend) && !missingIdentity
   const one = ticked.length === 1 ? ticked[0] : null
-  const hint = one ? `${one.staged === 'added' ? 'Create' : one.staged === 'deleted' ? 'Delete' : 'Update'} ${splitPath(one.path).name}` : ''
+  const kind = one && kindOf(one)
+  const hint = one ? `${kind === 'added' || kind === 'untracked' ? 'Create' : kind === 'deleted' ? 'Delete' : 'Update'} ${splitPath(one.path).name}` : ''
 
   const commit = async (skipHooks = noVerify) => {
-    if (!canCommit && !(amend && skipHooks)) return
+    if (inFlight.current || (!canCommit && !(amend && skipHooks))) return
+    inFlight.current = true
     const trailers = (coAuthors ?? []).map((c) => `Co-authored-by: ${c.name} <${c.email}>`).join('\n')
     const text = [body.trim(), trailers].filter(Boolean).join('\n\n')
     const message = text ? `${summary.trim()}\n\n${text}` : summary.trim()
     const wasPushed = amend && !!repo.upstream && repo.ahead === 0
-    let failure: string | null = null
-    setHookError(null)
+    let failed: string | null = null
+    setFailure(null)
+    setCommitting(true)
     const sha = await run(amend ? 'Amend commit' : 'Commit', async () => {
       try {
+        await stageTicked(repo.path, ticked, leftOut)
         return await git.commit(repo.path, message, amend, skipHooks)
       } catch (e) {
-        failure = errMsg(e)
+        failed = errMsg(e)
         return null
       }
     })
-    if (failure) {
-      setHookError(failure)
+    inFlight.current = false
+    setCommitting(false)
+    if (failed) {
+      // "Commit anyway" only helps when the repository has its own commit checks (hooks) to skip.
+      setFailure({ text: failed, hooks: !skipHooks && (await git.hasCommitHooks(repo.path).catch(() => false)) })
       return
     }
     if (sha) {
+      // The lines that were left out are all that's left of their files, so those stay unticked.
+      setLeftOut(ticked.filter((f) => leftOut[f.path]).map((f) => f.path), true)
       if (wasPushed) markRewritten()
-      setLast({ sha, summary: summary.trim(), time: Date.now() / 1000 })
-      setSummary('')
-      setBody('')
+      setLast({ sha, summary: summary.trim(), body: body.trim(), coAuthors, time: Date.now() / 1000 })
+      // After an amend, the message that was being written before comes back.
+      setSummary(amend ? typed.current.summary : '')
+      setBody(amend ? typed.current.body : '')
       setAmend(false)
       setCoAuthors(null)
       summaryRef.current?.focus()
@@ -287,7 +340,7 @@ function CommitBox({ files }: { files: FileStatus[] }) {
       {coAuthors && <CoAuthors value={coAuthors} onChange={setCoAuthors} />}
       <div className="mt-2 flex items-center gap-2">
         <label className={cx('flex cursor-pointer items-center gap-1.5 text-xs', repo.unborn ? 'opacity-40' : 'text-muted hover:text-fg')}>
-          <input type="checkbox" disabled={repo.unborn} checked={amend} onChange={() => (amend ? setAmend(false) : startAmend())} className="accent-[var(--accent)]" />
+          <input type="checkbox" disabled={repo.unborn} checked={amend} onChange={() => (amend ? stopAmend() : startAmend())} className="accent-[var(--accent)]" />
           Amend last commit
         </label>
         {noVerify && <span className="rounded bg-warn/12 px-1.5 text-[11px] text-warn">Skipping hooks</span>}
@@ -313,18 +366,18 @@ function CommitBox({ files }: { files: FileStatus[] }) {
           </span>
         </div>
       )}
-      {hookError && (
+      {failure && (
         <div className="mt-2 rounded-md border border-del/30 bg-del/10 p-2 text-xs">
           <div className="mb-1 font-medium text-del">The commit didn't go through</div>
-          <pre className="selectable max-h-28 overflow-y-auto font-mono text-[11px] whitespace-pre-wrap text-muted">{hookError}</pre>
+          <pre className="selectable max-h-28 overflow-y-auto font-mono text-[11px] whitespace-pre-wrap text-muted">{failure.text}</pre>
           <div className="mt-2 flex gap-2">
-            <Button size="sm" onClick={() => commit(true)}>Commit anyway</Button>
-            <Button size="sm" variant="ghost" onClick={() => setHookError(null)}>Dismiss</Button>
+            {failure.hooks && <Button size="sm" onClick={() => commit(true)}>Commit anyway</Button>}
+            <Button size="sm" variant="ghost" onClick={() => setFailure(null)}>Dismiss</Button>
           </div>
-          <div className="mt-1 text-[11px] text-faint">"Commit anyway" skips your commit hooks this once.</div>
+          {failure.hooks && <div className="mt-1 text-[11px] text-faint">"Commit anyway" skips your commit hooks this once.</div>}
         </div>
       )}
-      <Button variant="primary" className="mt-2 w-full" disabled={!canCommit} onClick={() => commit()}>
+      <Button variant="primary" className="mt-2 w-full" loading={committing} disabled={!canCommit} onClick={() => commit()}>
         {amend ? (
           <>Amend last commit</>
         ) : (
@@ -343,8 +396,11 @@ function CommitBox({ files }: { files: FileStatus[] }) {
             size="sm"
             variant="ghost"
             onClick={async () => {
-              await run('Undo commit', () => git.undo(repo.path), 'Commit undone. Your changes are back, ready to commit.')
+              const undone = await run('Undo commit', () => git.undo(repo.path), 'Commit undone. Your changes are back, ready to commit.')
+              if (undone === undefined) return
               setSummary(last.summary)
+              setBody(last.body)
+              setCoAuthors(last.coAuthors)
               setLast(null)
             }}
           >
@@ -360,11 +416,11 @@ function CommitBox({ files }: { files: FileStatus[] }) {
 // ─── Stashed changes and next steps ─────────────────────────────────────────
 
 function StashedRow() {
-  const { repo, rev, status, setModal, setView } = useApp()
+  const { repo, rev, setModal, setView } = useApp()
   const [stashes, setStashes] = useState<Stash[]>([])
   useEffect(() => {
-    if (repo) git.stashes(repo.path).then(setStashes).catch(() => setStashes([]))
-  }, [repo?.path, rev, status.length, repo])
+    if (repo) git.stashes(repo.path).then(setStashes).catch(() => {})
+  }, [repo?.path, rev])
   const here = stashes.filter((s) => s.branch === repo?.branch)
   if (!here.length) return null
   return (
@@ -395,12 +451,14 @@ function Card({ title, sub, keys, action, onClick, main, icon }: { title: string
 
 /** "No local changes": cards for what to do next, the most useful one first. */
 function NextSteps() {
-  const { repo, token, setModal } = useApp()
-  const [hasPr, setHasPr] = useState<boolean | null>(null)
+  const { repo, token, setModal, rev, githubRev } = useApp()
+  const [pr, setPr] = useState<{ branch: string; has: boolean } | null>(null)
+  const branch = repo?.branch
   useEffect(() => {
-    setHasPr(null)
-    if (repo?.github && token && repo.branch) currentPull(repo).then((p) => setHasPr(!!p)).catch(() => setHasPr(false))
-  }, [repo, token])
+    // When GitHub can't be reached, the last answer stays.
+    if (repo?.github && token && branch) currentPull(repo).then((p) => setPr({ branch, has: !!p })).catch(() => {})
+  }, [repo?.path, branch, token, rev, githubRev])
+  const hasPr = pr && pr.branch === branch ? pr.has : null
   if (!repo) return null
   const remote = repo.remote ?? 'origin'
   const t = ghTarget(repo)
@@ -438,11 +496,10 @@ function NextSteps() {
 // ─── The screen ─────────────────────────────────────────────────────────────
 
 export function ChangesView() {
-  const { repo, status, selected, focus, setSelection, run } = useApp()
+  const { repo, status, selected, focus, setSelection, run, tick, leftOut, setLeftOut } = useApp()
   const [diff, setDiff] = useState<FileDiff | null>(null)
   const [loading, setLoading] = useState(false)
   const [filter, setFilter] = useState('')
-  const [tick, setTick] = useState(0)
   const anchor = useRef<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const menu = useContextMenu()
@@ -459,7 +516,8 @@ export function ChangesView() {
   }, [focus, rows, setSelection])
 
   const focused = focus ? byPath.get(focus) : undefined
-  const statusKey = JSON.stringify(focused ?? null)
+  // Read the file again after every refresh. The diff on screen stays until the new one arrives, and
+  // stays the very same one when nothing changed, so nothing flashes.
   useEffect(() => {
     if (!repo || !focus) {
       setDiff(null)
@@ -469,46 +527,37 @@ export function ChangesView() {
     setLoading(true)
     git
       .fileDiff(repo.path, focus, view)
-      .then((d) => alive && setDiff(d))
+      .then((d) => alive && setDiff((old) => (same(old, d) ? old : d)))
       .catch(() => alive && setDiff(null))
       .finally(() => alive && setLoading(false))
     return () => {
       alive = false
     }
-  }, [repo?.path, repo?.headSha, focus, statusKey, view.context, view.ignoreWhitespace, tick, repo])
+  }, [repo?.path, focus, view.context, view.ignoreWhitespace, tick])
 
-  const setTicked = useCallback(
-    async (list: FileStatus[], on: boolean) => {
-      if (!repo || !list.length) return
-      const paths = list.filter((f) => !f.conflicted).flatMap(pathsOf)
-      try {
-        if (on) await git.stage(repo.path, paths)
-        else await git.unstage(repo.path, paths)
-      } catch (e) {
-        useApp.getState().toast('error', on ? "Couldn't include the file" : "Couldn't leave the file out", errMsg(e))
-      }
-      await useApp.getState().refresh()
-      setTick((t) => t + 1)
-    },
-    [repo]
-  )
+  const setTicked = (list: FileStatus[], on: boolean) => setLeftOut(list.filter((f) => !f.conflicted).map((f) => f.path), on ? null : true)
 
+  const names = useMemo(() => (diff ? lineNames(diff) : new Map<string, string>()), [diff])
+  // Only once the diff on screen is this file's: picking lines in another file's diff would pick the wrong ones.
+  // Not while whitespace is hidden either: the lines on screen aren't all the lines that changed.
   const picking: Picking | undefined =
-    repo && focused && !focused.conflicted && diff
+    repo && focused && !focused.conflicted && diff && diff.path === focused.path && names.size && !view.ignoreWhitespace
       ? {
-          toggle: async (keys, on) => {
-            const now = new Set(diff.hunks.flatMap((h) => h.lines).filter((l) => l.staged).map((l) => (l.kind === 'del' ? `-${l.oldNo}` : `+${l.newNo}`)))
+          picked: (key) => {
+            const out = leftOut[focused.path]
+            return out !== true && !out?.includes(names.get(key)!)
+          },
+          toggle: (keys, on) => {
+            const all = [...names.values()]
+            const out = leftOut[focused.path]
+            const off = new Set(out === true ? all : out)
             for (const k of keys) {
-              if (on) now.add(k)
-              else now.delete(k)
+              if (on) off.delete(names.get(k)!)
+              else off.add(names.get(k)!)
             }
-            try {
-              await git.setLines(repo.path, focused.path, [...now])
-            } catch (e) {
-              useApp.getState().toast('error', "Couldn't change which lines are included", errMsg(e))
-            }
-            await useApp.getState().refresh()
-            setTick((t) => t + 1)
+            // Names of lines that are gone drop out here.
+            const now = all.filter((n) => off.has(n))
+            setLeftOut([focused.path], now.length === 0 ? null : now.length === all.length ? true : now)
           },
           discard: (keys, what) =>
             useApp.getState().confirm('discard', {
@@ -520,7 +569,6 @@ export function ChangesView() {
                 run('Discard lines', async () => {
                   await window.ramify.trashCopies(repo.path, [focused.path])
                   await git.discardLines(repo.path, focused.path, keys)
-                  setTick((t) => t + 1)
                 })
             })
         }
@@ -563,7 +611,7 @@ export function ChangesView() {
     } else if (e.key === ' ') {
       e.preventDefault()
       const list = selected.map((p) => byPath.get(p)).filter((f): f is FileStatus => !!f && !f.conflicted)
-      setTicked(list, !list.every((f) => tickOf(f) === 'on'))
+      setTicked(list, !list.every((f) => tickOf(f, leftOut) === 'on'))
     }
   }
 
@@ -604,7 +652,7 @@ export function ChangesView() {
     ])
 
   const tickable = files.filter((f) => !f.conflicted)
-  const allState: 'on' | 'off' | 'some' = !tickable.length ? 'off' : tickable.every((f) => tickOf(f) === 'on') ? 'on' : tickable.some((f) => f.staged) ? 'some' : 'off'
+  const allState: 'on' | 'off' | 'some' = !tickable.length ? 'off' : tickable.every((f) => tickOf(f, leftOut) === 'on') ? 'on' : tickable.some((f) => tickOf(f, leftOut) !== 'off') ? 'some' : 'off'
 
   return (
     <div className="flex h-full min-h-0">
@@ -614,7 +662,7 @@ export function ChangesView() {
             state={allState}
             disabled={!tickable.length}
             title={allState === 'on' ? 'Leave every file out' : 'Include every file'}
-            onChange={(on) => run(on ? 'Include all' : 'Exclude all', () => (on ? git.stageAll(repo.path) : git.unstageAll(repo.path)))}
+            onChange={(on) => setTicked(tickable, on)}
           />
           <span className="flex-1 text-[13px] font-semibold">{files.length === 0 ? 'No changed files' : `${files.length} changed file${files.length > 1 ? 's' : ''}`}</span>
         </div>
@@ -645,7 +693,7 @@ export function ChangesView() {
                 {f.conflicted ? (
                   <span className="w-4" />
                 ) : (
-                  <Checkbox state={tickOf(f)} title={tickOf(f) === 'on' ? 'In the next commit' : tickOf(f) === 'some' ? 'Some lines are in the next commit' : 'Left out of the next commit'} onChange={(on) => setTicked([f], on)} />
+                  <Checkbox state={tickOf(f, leftOut)} title={tickOf(f, leftOut) === 'on' ? 'In the next commit' : tickOf(f, leftOut) === 'some' ? 'Some lines are in the next commit' : 'Left out of the next commit'} onChange={(on) => setTicked([f], on)} />
                 )}
                 <PathLabel path={f.path} struck={kindOf(f) === 'deleted'} />
                 {f.conflicted && f.conflicts > 0 && <span className="text-[11px] text-warn">{f.conflicts}</span>}

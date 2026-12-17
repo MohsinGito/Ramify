@@ -9,7 +9,7 @@ core loaded as a Node-API addon.
   entry point, `invoke(cmd, args)` in `src/lib.rs`: `github.*` commands run on Tokio, everything else on
   the blocking pool.
   - `src/git/mod.rs`: the command table (one line per command). `repo.rs` (repo info, init, abort/continue,
-    identity), `status.rs` (status, stage/unstage/discard/ignore), `diff.rs` (file and commit diffs),
+    identity), `status.rs` (status, staging for a commit, discard, ignore, the folders to watch), `diff.rs` (file and commit diffs),
     `log.rs` (history and the commit-graph lanes), `branch.rs`, `stash.rs`.
   - `src/git/cli.rs`: everything that runs the system `git` (commit, fetch/pull/push, clone, merge, rebase,
     PR checkout). It never prompts (`GIT_TERMINAL_PROMPT=0`); a signed-in GitHub token is offered only as
@@ -18,7 +18,9 @@ core loaded as a Node-API addon.
   - `src/args.rs` / `src/error.rs`: argument parsing and the single error type the UI sees as a message.
 - `src/main` (Electron main): `index.ts` (window, IPC handlers), `native.ts` (loads the addon),
   `settings.ts` (settings JSON and the GitHub token, encrypted with `safeStorage`), `watcher.ts`
-  (recursive fs watch → `repo:changed`), `updater.ts` (electron-updater), `branding.ts` (app id, menu,
+  (file watching → `repo:changed`: on Linux one watch per folder Git cares about, from `watch.folders`;
+  elsewhere one recursive watch; if watching fails, a log line and a check every 3 s), `updater.ts`
+  (electron-updater), `branding.ts` (app id, menu,
   About panel, icons).
 - `src/preload/index.ts`: the `window.ramify` bridge. Its type is `RamifyBridge` in `src/shared/types.ts`.
 - `src/shared/types.ts`: TypeScript mirrors of the Rust core's output and the bridge type. Keep them in

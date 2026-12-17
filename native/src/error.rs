@@ -38,7 +38,12 @@ impl From<serde_json::Error> for AppError {
 
 impl From<reqwest::Error> for AppError {
     fn from(e: reqwest::Error) -> Self {
-        AppError(format!("network error: {e}"))
+        // Every request Ramify makes goes to GitHub.
+        if e.is_connect() || e.is_timeout() || e.is_request() {
+            AppError::new("Can't reach GitHub. Check your internet connection.")
+        } else {
+            AppError(format!("GitHub sent an answer Ramify couldn't read: {e}"))
+        }
     }
 }
 

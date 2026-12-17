@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowDown, ArrowUp, Download, FolderGit2, GitBranchPlus, History, Moon, RefreshCw, Search, Settings, FileDiff, GitBranch, Archive, GitPullRequest, CircleDot, Code2, TerminalSquare, Command, GitMerge, ExternalLink } from 'lucide-react'
 import { ACTIONS, runAction } from '../actions'
@@ -38,6 +38,13 @@ export function Palette({ onClose }: { onClose(): void }) {
   const s = useApp()
   const [q, setQ] = useState('')
   const [hi, setHi] = useState(0)
+  const listRef = useRef<HTMLDivElement>(null)
+  /** Move the highlight with the keyboard, scrolling it into view. */
+  const move = (to: number) => {
+    const i = Math.max(0, Math.min(to, filtered.length - 1))
+    setHi(i)
+    listRef.current?.children[i]?.scrollIntoView({ block: 'nearest' })
+  }
 
   const commands = useMemo<Cmd[]>(() => {
     const repo = s.repo
@@ -84,8 +91,8 @@ export function Palette({ onClose }: { onClose(): void }) {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'ArrowDown') { e.preventDefault(); setHi((h) => Math.min(h + 1, filtered.length - 1)) }
-              else if (e.key === 'ArrowUp') { e.preventDefault(); setHi((h) => Math.max(h - 1, 0)) }
+              if (e.key === 'ArrowDown') { e.preventDefault(); move(hi + 1) }
+              else if (e.key === 'ArrowUp') { e.preventDefault(); move(hi - 1) }
               else if (e.key === 'Enter') exec(filtered[hi])
               else if (e.key === 'Escape') onClose()
             }}
@@ -94,7 +101,7 @@ export function Palette({ onClose }: { onClose(): void }) {
           />
           <Kbd>Esc</Kbd>
         </div>
-        <div className="max-h-[360px] overflow-y-auto p-1">
+        <div ref={listRef} className="max-h-[360px] overflow-y-auto p-1">
           {filtered.length === 0 && <div className="p-4 text-center text-xs text-faint">No matching commands</div>}
           {filtered.map((c, i) => (
             <button

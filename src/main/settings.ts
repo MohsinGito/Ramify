@@ -24,6 +24,7 @@ const defaults = (): Settings => ({
   forkBehavior: {},
   notifications: true,
   backgroundFetch: true,
+  signedOut: false,
   prompts: { discard: true, forcePush: true, removeRepo: true, abort: true },
   editor: null,
   terminal: null

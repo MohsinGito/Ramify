@@ -24,26 +24,41 @@ function Labels({ labels }: { labels: GhLabel[] }) {
   )
 }
 
-function useGhList<T>(loader: (token: string, owner: string, repo: string, state: string) => Promise<T[]>, state: string) {
-  const { repo, token } = useApp()
-  const [items, setItems] = useState<T[] | null>(null)
+const PAGE = 100
+
+/**
+ * A list from GitHub, 200 at first and 200 more with each `more()`. What's loaded stays on screen
+ * while it reloads, and each of Open / Closed / All keeps its own list.
+ */
+function useGhList<T>(loader: (token: string, owner: string, repo: string, state: string, pages: number) => Promise<T[]>, state: string) {
+  const { repo, token, githubRev } = useApp()
+  const [lists, setLists] = useState<Record<string, T[]>>({})
   const [error, setError] = useState<string | null>(null)
+  const [pages, setPages] = useState(2)
   const [tick, setTick] = useState(0)
   const gh = ghTarget(repo)
+  const key = `${gh?.owner}/${gh?.repo} ${state}`
+  useEffect(() => setPages(2), [key])
   useEffect(() => {
     if (!gh || !token) return
     let alive = true
-    setItems(null)
     setError(null)
-    loader(token, gh.owner, gh.repo, state)
-      .then((r) => alive && setItems(r))
+    loader(token, gh.owner, gh.repo, state, pages)
+      .then((r) => alive && setLists((l) => ({ ...l, [key]: r })))
       .catch((e) => alive && setError(errMsg(e)))
     return () => {
       alive = false
     }
-  }, [gh?.owner, gh?.repo, token, state, tick, loader])
-  return { items, error, reload: () => setTick((t) => t + 1) }
+  }, [key, token, pages, tick, githubRev, loader])
+  const items = lists[key] ?? null
+  return { items, error, reload: () => setTick((t) => t + 1), more: items && items.length >= pages * PAGE ? () => setPages((p) => p + 2) : null }
 }
+
+function LoadMore({ more }: { more: (() => void) | null }) {
+  return more ? <div className="p-3"><Button className="w-full" size="sm" onClick={more}>Load more</Button></div> : null
+}
+
+const loadPulls = (token: string, owner: string, repo: string, state: string, pages: number) => github.pulls(token, owner, repo, state, undefined, pages)
 
 function GhGate({ children }: { children: React.ReactNode }) {
   const { repo, token, setModal } = useApp()
@@ -103,13 +118,24 @@ export function PullsView() {
   )
 }
 
-/** How a pull request's checks are doing, loaded when its row shows. */
+type ChecksState = 'failure' | 'pending' | 'success' | null
+/** What each commit's checks said and when, so a list doesn't ask GitHub again for every row it shows. */
+const checksSeen = new Map<string, { state: ChecksState; at: number }>()
+
+/** How a pull request's checks are doing. Passed checks are remembered; the rest are asked again after a minute. */
 function PullChecks({ sha }: { sha: string }) {
   const { repo, token } = useApp()
-  const [state, setState] = useState<'failure' | 'pending' | 'success' | null>(null)
+  const [state, setState] = useState<ChecksState>(checksSeen.get(sha)?.state ?? null)
   const t = ghTarget(repo)
   useEffect(() => {
-    if (token && t) github.checks(token, t, sha).then((c) => setState(c.check_runs.length ? tally(c.check_runs).state : null)).catch(() => {})
+    const seen = checksSeen.get(sha)
+    setState(seen?.state ?? null)
+    if (!token || !t || (seen && (seen.state === 'success' || Date.now() - seen.at < 60_000))) return
+    github.checks(token, t, sha).then((c) => {
+      const now = c.check_runs.length ? tally(c.check_runs).state : null
+      checksSeen.set(sha, { state: now, at: Date.now() })
+      setState(now)
+    }).catch(() => {})
   }, [token, t?.owner, t?.repo, sha])
   return state ? <span title={`Checks: ${state === 'success' ? 'passed' : state === 'failure' ? 'failed' : 'running'}`}><CheckIcon state={state} size={13} /></span> : null
 }
@@ -117,7 +143,7 @@ function PullChecks({ sha }: { sha: string }) {
 function PullsList() {
   const { repo, run, token, setModal } = useApp()
   const [state, setState] = useState('open')
-  const { items, error, reload } = useGhList<GhPull>(github.pulls, state)
+  const { items, error, reload, more } = useGhList<GhPull>(loadPulls, state)
   return (
     <ListShell title="Pull requests" state={state} setState={setState} onReload={reload} onNew={() => setModal({ kind: 'createPr' })} newLabel="New pull request">
       {!items && !error && <div className="flex justify-center p-6"><Spinner /></div>}
@@ -142,7 +168,7 @@ function PullsList() {
             </div>
             <div className="hidden gap-1 group-hover:flex">
               {p.state === 'open' && repo && (
-                <Button size="sm" onClick={() => run(`Check out #${p.number}`, () => git.checkoutPr(repo.path, p.number, token), `Checked out PR #${p.number}`)}>
+                <Button size="sm" onClick={() => run(`Check out #${p.number}`, () => git.checkoutPr(repo.path, p.number, token), `Checked out PR #${p.number}`, true)}>
                   <ArrowRightLeft size={13} /> Check out
                 </Button>
               )}
@@ -153,6 +179,7 @@ function PullsList() {
           </div>
         )
       })}
+      <LoadMore more={more} />
     </ListShell>
   )
 }
@@ -168,7 +195,7 @@ export function IssuesView() {
 function IssuesList() {
   const { setModal } = useApp()
   const [state, setState] = useState('open')
-  const { items, error, reload } = useGhList<GhIssue>(github.issues, state)
+  const { items, error, reload, more } = useGhList<GhIssue>(github.issues, state)
   return (
     <ListShell title="Issues" state={state} setState={setState} onReload={reload} onNew={() => setModal({ kind: 'newIssue' })} newLabel="New issue">
       {!items && !error && <div className="flex justify-center p-6"><Spinner /></div>}
@@ -193,6 +220,7 @@ function IssuesList() {
           )}
         </div>
       ))}
+      <LoadMore more={more} />
     </ListShell>
   )
 }

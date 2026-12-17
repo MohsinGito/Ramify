@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ExternalLink, FolderOpen, LogIn, Monitor, Moon, Sun, Check } from 'lucide-react'
 import type { Identity, Prompts, Settings, UpdateState } from '@shared/types'
 import { git } from '../api'
@@ -198,12 +198,12 @@ export function SettingsModal({ section: initial }: { section?: string }) {
               />
               <Field label="Clone folder">
                 <div className="flex gap-2">
-                  <Input value={cloneDir} onChange={(e) => setCloneDir(e.target.value)} onBlur={() => save({ cloneDir: cloneDir.trim() })} />
+                  <Input value={cloneDir} onChange={(e) => { setCloneDir(e.target.value); save({ cloneDir: e.target.value.trim() }) }} />
                   <Button onClick={async () => { const d = await window.ramify.pickFolder(); if (d) { setCloneDir(d); save({ cloneDir: d }) } }}><FolderOpen size={14} /></Button>
                 </div>
               </Field>
               <Field label="GitHub OAuth App client ID" hint={<>Optional, enables "Sign in with your browser". Create an OAuth App with <b>Device Flow</b> on at github.com/settings/developers.</>}>
-                <Input value={clientId} onChange={(e) => setClientId(e.target.value)} onBlur={() => save({ githubClientId: clientId.trim() })} placeholder="Ov23li…" />
+                <Input value={clientId} onChange={(e) => { setClientId(e.target.value); save({ githubClientId: e.target.value.trim() }) }} placeholder="Ov23li…" />
               </Field>
             </>
           )}
@@ -219,6 +219,7 @@ export function RepoSettingsModal() {
   const [section, setSection] = useState('Remote')
   const [url, setUrl] = useState(repo?.remoteUrl ?? '')
   const [ignore, setIgnore] = useState<string | null>(null)
+  const savedIgnore = useRef('')
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [local, setLocal] = useState(false)
   const [fork, setFork] = useState(repo ? (settings.forkBehavior[repo.path] ?? 'contribute') : 'contribute')
@@ -226,12 +227,15 @@ export function RepoSettingsModal() {
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     if (!repo) return
-    git.readFile(repo.path, '.gitignore').then(setIgnore).catch(() => setIgnore(''))
+    git.readFile(repo.path, '.gitignore').then((text) => {
+      savedIgnore.current = text
+      setIgnore(text)
+    }).catch(() => setIgnore(''))
     git.identity(repo.path).then((i) => {
       setIdentity(i)
       setLocal(i.local)
     })
-  }, [repo])
+  }, [repo?.path])
   if (!repo) return null
   const sections = ['Remote', 'Ignored files', 'Git config', ...(repo.upstreamGithub ? ['Fork behavior'] : [])]
   const save = async () => {
@@ -240,13 +244,14 @@ export function RepoSettingsModal() {
     try {
       if (repo.remote && url.trim() && url.trim() !== repo.remoteUrl) await git.setRemoteUrl(repo.path, repo.remote, url.trim())
       if (!repo.remote && url.trim()) await git.addRemote(repo.path, 'origin', url.trim())
-      if (ignore !== null) await git.writeFile(repo.path, '.gitignore', ignore)
+      // Only when it was edited: saving something else mustn't create an empty .gitignore.
+      if (ignore !== null && ignore !== savedIgnore.current) await git.writeFile(repo.path, '.gitignore', ignore)
       if (identity) {
         if (local && identity.name?.trim() && identity.email?.trim()) await git.setIdentity(repo.path, identity.name.trim(), identity.email.trim(), true)
         else if (!local && identity.local) await git.useGlobalIdentity(repo.path)
       }
       if (repo.upstreamGithub) await saveSettings({ forkBehavior: { ...settings.forkBehavior, [repo.path]: fork } })
-      await refresh(true)
+      await refresh()
       close()
     } catch (e) {
       setError(errMsg(e))
@@ -255,7 +260,7 @@ export function RepoSettingsModal() {
     }
   }
   return (
-    <Modal title={`Repository settings · ${repo.name}`} onClose={close} width={680} footer={<><Button variant="ghost" onClick={close}>Cancel</Button><Button variant="primary" loading={busy} onClick={save}>Save</Button></>}>
+    <Modal title={`Repository settings · ${repo.name}`} onClose={close} busy={busy} width={680} footer={<><Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button><Button variant="primary" loading={busy} onClick={save}>Save</Button></>}>
       <div className="-m-4 flex min-h-[340px]">
         <nav className="w-40 shrink-0 border-r border-line p-2">
           {sections.map((s) => (
@@ -310,7 +315,7 @@ export function AboutModal() {
   }, [])
   const check = async () => {
     setChecking(true)
-    setResult(await window.ramify.checkForUpdates().catch(() => null))
+    setResult(await window.ramify.checkForUpdates().catch((e): UpdateState => ({ kind: 'error', version: '', message: errMsg(e) })))
     setChecking(false)
   }
   return (
@@ -326,7 +331,7 @@ export function AboutModal() {
         <Button className="mt-3" loading={checking} onClick={check}>Check for updates</Button>
         {result && (
           <div className="text-xs text-muted">
-            {result.kind === 'none' ? "You're on the newest version." : result.kind === 'error' ? `Couldn't check: ${result.message}` : `Ramify ${result.version} is out. Use the Update button at the top of the repository list.`}
+            {result.kind === 'none' ? "You're on the newest version." : result.kind === 'error' ? "Couldn't check for updates. Try again later." : `Ramify ${result.version} is out. Use the Update button at the top of the repository list.`}
           </div>
         )}
       </div>

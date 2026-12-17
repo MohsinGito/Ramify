@@ -6,7 +6,8 @@ use git2::{
     StatusOptions,
 };
 use serde::Serialize;
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -214,6 +215,70 @@ pub fn ignore(path: &str, pattern: &str) -> Res<()> {
     text.push('\n');
     std::fs::write(file, text)?;
     Ok(())
+}
+
+/// The folders a file watcher needs, as whole paths: the work tree's folders Git doesn't ignore (or
+/// that hold tracked files), and the parts of Git's own folder that change on a commit, branch switch
+/// or fetch. Never `objects`, `logs`, `hooks` and the like.
+pub fn watch_folders(path: &str) -> Res<Vec<String>> {
+    let repo = open(path)?;
+    // Every folder that holds a tracked file, even deep down.
+    let mut tracked = HashSet::new();
+    for e in repo.index()?.iter() {
+        let file = String::from_utf8_lossy(&e.path).into_owned();
+        let mut p = file.as_str();
+        while let Some(i) = p.rfind('/') {
+            p = &p[..i];
+            if !tracked.insert(p.to_string()) {
+                break;
+            }
+        }
+    }
+    let mut out = folders(workdir(&repo)?, |rel| {
+        tracked.contains(rel) || !repo.is_path_ignored(rel).unwrap_or(false)
+    });
+    // Git's folder for this work tree, and the one all work trees share (they differ in a worktree).
+    let (git, common) = (repo.path(), repo.commondir());
+    out.push(git.to_path_buf());
+    if common != git {
+        out.push(common.to_path_buf());
+    }
+    if common.join("info").is_dir() {
+        out.push(common.join("info"));
+    }
+    out.extend(folders(&common.join("refs"), |_| true));
+    Ok(out
+        .iter()
+        .map(|d| {
+            d.components()
+                .collect::<PathBuf>()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect())
+}
+
+/// `top` and every folder under it that `keep` (given the path from `top`, `/` between names) allows.
+/// Links to folders aren't followed, `.git` folders are skipped, and so is the inside of a folder that
+/// can't be read.
+fn folders(top: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let mut todo = vec![(top.to_path_buf(), String::new())];
+    while let Some((dir, rel)) = todo.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let rel = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            if name != ".git" && e.file_type().is_ok_and(|t| t.is_dir()) && keep(&rel) {
+                todo.push((e.path(), rel));
+            }
+        }
+        out.push(dir);
+    }
+    out
 }
 
 fn count_markers(repo: &Repository, file: &str) -> usize {

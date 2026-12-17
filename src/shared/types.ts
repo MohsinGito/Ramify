@@ -20,9 +20,12 @@ export interface RepoInfo {
   /** The original repository, when this one is a fork with an "upstream" remote. */
   upstreamGithub: GithubSlug | null
   defaultBranch: string | null
-  /** When the remote was last checked, in seconds. */
-  lastFetched: number | null
+  /** Changes whenever a branch, tag or stash does. */
+  refs: string
 }
+
+/** What opening a repository gives: its info, and when the remote was last checked (seconds). */
+export interface OpenedRepo extends RepoInfo { lastFetched: number | null }
 
 /** What an unfinished merge, rebase or cherry-pick is doing. */
 export interface Operation {
@@ -52,8 +55,6 @@ export interface DiffLine {
   oldNo: number | null
   newNo: number | null
   text: string
-  /** Changes screen only: whether this changed line goes into the next commit. */
-  staged: boolean | null
 }
 export interface ImagePair { old: string | null; new: string | null }
 export interface Hunk { header: string; lines: DiffLine[] }
@@ -191,6 +192,8 @@ export interface Settings {
   forkBehavior: Record<string, 'contribute' | 'own'>
   notifications: boolean
   backgroundFetch: boolean
+  /** The person signed out, so Ramify doesn't sign back in with the GitHub CLI login on its own. */
+  signedOut: boolean
   prompts: Prompts
   /** A program chosen for "Open in editor" / "Open in terminal"; null finds one. */
   editor: string | null

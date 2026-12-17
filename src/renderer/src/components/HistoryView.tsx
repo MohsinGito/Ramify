@@ -127,20 +127,21 @@ function CommitDetail({ commits, contiguous, unpushed }: { commits: Commit[]; co
   const oldest = commits[commits.length - 1]
   const many = commits.length > 1
   const { view, expand, expandAll } = useDiffView(newest.sha + oldest.sha)
+  const base = oldest.parents[0] ?? ''
 
+  // Showing more lines or hiding whitespace reloads in place: the file and scroll position stay.
   useEffect(() => {
     if (!repo || !contiguous) return
     let alive = true
-    setFiles(null)
     setError(null)
     git
-      .commitDiff(repo.path, newest.sha, view, many ? (oldest.parents[0] ?? '') : undefined)
+      .commitDiff(repo.path, newest.sha, view, many ? base : undefined)
       .then((f) => alive && setFiles(f))
       .catch((e) => alive && setError(errMsg(e)))
     return () => {
       alive = false
     }
-  }, [repo, newest.sha, oldest, many, contiguous, view.context, view.ignoreWhitespace])
+  }, [repo?.path, newest.sha, base, many, contiguous, view.context, view.ignoreWhitespace])
 
   const adds = files?.reduce((s, f) => s + f.additions, 0) ?? 0
   const dels = files?.reduce((s, f) => s + f.deletions, 0) ?? 0
@@ -209,6 +210,12 @@ function CompareBar({ branches, other, setOther, side, setSide, counts }: {
   const { repo, setModal } = useApp()
   const [q, setQ] = useState('')
   const [open, setOpen] = useState(true)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
+    window.addEventListener('mousedown', away)
+    return () => window.removeEventListener('mousedown', away)
+  }, [])
   const list = branches.filter((b) => !b.head && b.name.toLowerCase().includes(q.toLowerCase())).slice(0, 12)
   if (other)
     return (
@@ -233,7 +240,7 @@ function CompareBar({ branches, other, setOther, side, setSide, counts }: {
       </div>
     )
   return (
-    <div className="relative shrink-0 border-b border-line px-3 py-2">
+    <div ref={box} className="relative shrink-0 border-b border-line px-3 py-2">
       <input
         autoFocus
         value={q}
@@ -244,7 +251,8 @@ function CompareBar({ branches, other, setOther, side, setSide, counts }: {
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && list[0]) setOther(list[0].name)
-          if (e.key === 'Escape') setOther(null)
+          // The first Escape closes the list, the next one the compare bar.
+          if (e.key === 'Escape') open && list.length ? setOpen(false) : setOther(null)
         }}
         placeholder="Select a branch to compare…"
         className="h-7 w-full rounded-md border border-line bg-bg px-2.5 text-xs outline-none placeholder:text-faint focus:border-accent"
@@ -275,36 +283,57 @@ export function HistoryView() {
   const [comparing, setComparing] = useState(false)
   const [other, setOther] = useState<string | null>(null)
   const [side, setSide] = useState<'behind' | 'ahead'>('behind')
-  const [counts, setCounts] = useState<{ behind: number; ahead: number } | null>(null)
+  const [counts, setCounts] = useState<{ other: string; behind: number; ahead: number } | null>(null)
   const [branches, setBranches] = useState<Branch[]>([])
   const [drop, setDrop] = useState<Drop>(null)
+  const [error, setError] = useState<string | null>(null)
   const anchor = useRef<string | null>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const menu = useContextMenu()
   const unpushed = (repo && settings.unpushedTags[repo.path]) || []
 
+  // Opens on a new request only, not for one made earlier (in another repository, say).
+  const compareSeen = useRef(compareRequest)
   useEffect(() => {
-    if (compareRequest) setComparing(true)
+    if (compareRequest === compareSeen.current) return
+    compareSeen.current = compareRequest
+    setComparing(true)
   }, [compareRequest])
   useEffect(() => {
-    if (comparing && repo) git.branches(repo.path).then(setBranches).catch(() => setBranches([]))
-  }, [comparing, repo, rev])
+    if (comparing && repo) git.branches(repo.path).then(setBranches).catch(() => {})
+  }, [comparing, repo?.path, rev])
 
   const range = other ? (side === 'behind' ? `HEAD..${other}` : `${other}..HEAD`) : undefined
+  useEffect(() => setSelected([]), [range])
+  // A reload that fails keeps the list that's there.
   useEffect(() => {
     if (!repo) return
     let alive = true
-    git.log(repo.path, limit, settings.showAllBranches, range).then((l) => alive && setLog(l)).catch(() => alive && setLog({ commits: [], lanes: 0, hasMore: false }))
+    git
+      .log(repo.path, limit, settings.showAllBranches, range)
+      .then((l) => {
+        if (!alive) return
+        setLog(l)
+        setError(null)
+        // The commit on show becomes the chosen one, so a newer commit arriving doesn't take its place.
+        setSelected((s) => (s.length || !l.commits[0] ? s : [l.commits[0].sha]))
+      })
+      .catch((e) => alive && setError(errMsg(e)))
     return () => {
       alive = false
     }
-  }, [repo?.path, rev, limit, settings.showAllBranches, range, repo])
+  }, [repo?.path, rev, limit, settings.showAllBranches, range])
+  // The numbers stay while they're counted again, and a late answer for another branch is dropped.
   useEffect(() => {
-    setCounts(null)
     if (!repo || !other) return
+    let alive = true
     Promise.all([git.log(repo.path, 1000, false, `HEAD..${other}`), git.log(repo.path, 1000, false, `${other}..HEAD`)])
-      .then(([b, a]) => setCounts({ behind: b.commits.length, ahead: a.commits.length }))
-      .catch(() => setCounts({ behind: 0, ahead: 0 }))
-  }, [repo, other, rev])
+      .then(([b, a]) => alive && setCounts({ other, behind: b.commits.length, ahead: a.commits.length }))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [repo?.path, other, rev])
 
   const commits = useMemo(() => {
     const all = log?.commits ?? []
@@ -322,6 +351,7 @@ export function HistoryView() {
   const contiguous = picked.every((c, i) => i === 0 || (index.get(c.sha) === index.get(picked[i - 1].sha)! + 1 && picked[i - 1].parents[0] === c.sha))
 
   if (!repo) return null
+  if (!log && error) return <Empty icon={<History size={20} />} title="Couldn't load the history">{error}</Empty>
   if (log && log.commits.length === 0 && !other)
     return (
       <Empty icon={<History size={20} />} title="No commits yet">
@@ -457,6 +487,7 @@ export function HistoryView() {
   }
 
   const click = (e: React.MouseEvent, sha: string) => {
+    listRef.current?.focus({ preventScroll: true })
     if (e.shiftKey && anchor.current) {
       const a = index.get(anchor.current) ?? 0
       const b = index.get(sha) ?? 0
@@ -468,6 +499,26 @@ export function HistoryView() {
     }
     anchor.current = sha
     setSelected([sha])
+  }
+
+  // Up and Down move through the list; with Shift they stretch the selection.
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    e.preventDefault()
+    const last = selected[selected.length - 1] ?? picked[0]?.sha
+    const next = commits[Math.max(0, Math.min(commits.length - 1, (index.get(last) ?? -1) + (e.key === 'ArrowDown' ? 1 : -1)))]
+    if (!next) return
+    if (e.shiftKey && anchor.current) {
+      const a = index.get(anchor.current) ?? 0
+      const b = index.get(next.sha)!
+      const run = commits.slice(Math.min(a, b), Math.max(a, b) + 1).map((c) => c.sha)
+      // Keep the moving end last, so the next key press carries on from it.
+      setSelected(a <= b ? run : run.reverse())
+    } else {
+      anchor.current = next.sha
+      setSelected([next.sha])
+    }
+    document.getElementById(`commit-${next.sha}`)?.scrollIntoView({ block: 'nearest' })
   }
 
   // ── drag and drop: onto a commit squashes, between commits reorders, onto a branch copies
@@ -521,10 +572,10 @@ export function HistoryView() {
             }}
             side={side}
             setSide={setSide}
-            counts={counts}
+            counts={counts?.other === other ? counts : null}
           />
         )}
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div ref={listRef} tabIndex={0} onKeyDown={onKey} className="min-h-0 flex-1 overflow-y-auto outline-none">
           {!log && (
             <div className="flex justify-center p-6">
               <Spinner />
@@ -539,6 +590,7 @@ export function HistoryView() {
             return (
               <div
                 key={c.sha}
+                id={`commit-${c.sha}`}
                 draggable
                 onDragStart={(e) => {
                   const shas = selected.includes(c.sha) ? ordered(selected).reverse() : [c.sha]
