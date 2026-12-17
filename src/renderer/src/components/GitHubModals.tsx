@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, CircleCheck, ExternalLink, GitFork, RotateCw, TriangleAlert, Users, User } from 'lucide-react'
 import type { Branch, FileDiff, GhCheckRun, GhJob, GhPull, MergeCheck } from '@shared/types'
 import { git, github } from '../api'
@@ -50,9 +50,10 @@ function CheckRow({ run, onRerun }: { run: GhCheckRun; onRerun?(): void }) {
   const [job, setJob] = useState<GhJob | null>(null)
   const t = ghTarget(repo)
   const isAction = !!runIdOf(run)
+  // Asked once each time the row opens.
   useEffect(() => {
-    if (open && !job && isAction && token && t) github.job(token, t, run.id).then(setJob).catch(() => {})
-  }, [open, job, isAction, token, t, run.id])
+    if (open && isAction && token && t) github.job(token, t, run.id).then(setJob).catch(() => {})
+  }, [open, isAction, token, t?.owner, t?.repo, run.id])
   return (
     <div>
       <div className="group flex items-center gap-2 px-3 py-1.5 hover:bg-hover">
@@ -89,6 +90,7 @@ export function ChecksModal() {
   const [pr, setPr] = useState<GhPull | null | undefined>(undefined)
   const [runs, setRuns] = useState<GhCheckRun[] | null>(null)
   const [names, setNames] = useState<Map<number, string>>(new Map())
+  const [error, setError] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
   const t = ghTarget(repo)
 
@@ -97,17 +99,18 @@ export function ChecksModal() {
     let alive = true
     currentPull(repo).then(async (p) => {
       if (!alive) return
+      setError(null)
       setPr(p)
       if (!p) return
       const [checks, wf] = await Promise.all([github.checks(token, t, p.head.sha), github.runs(token, t, p.head.sha).catch(() => ({ workflow_runs: [] }))])
       if (!alive) return
       setRuns(checks.check_runs)
       setNames(new Map(wf.workflow_runs.map((w) => [w.id, w.name])))
-    }).catch(() => alive && setPr(null))
+    }).catch((e) => alive && setError(errMsg(e)))
     return () => {
       alive = false
     }
-  }, [repo, token, tick])
+  }, [repo?.path, repo?.branch, token, tick])
 
   const groups = useMemo(() => {
     const m = new Map<string, GhCheckRun[]>()
@@ -167,7 +170,9 @@ export function ChecksModal() {
         </>
       }
     >
-      {pr === undefined || (pr && !runs) ? (
+      {error ? (
+        <ErrorText error={error} />
+      ) : pr === undefined || (pr && !runs) ? (
         <div className="flex justify-center p-6"><Spinner /></div>
       ) : !pr ? (
         <p className="text-[13px] text-muted">This branch has no open pull request, so there are no checks to show.</p>
@@ -203,7 +208,7 @@ export function ChecksModal() {
 
 // ─── Open a pull request, with a preview of what's in it ────────────────────
 export function CreatePrModal() {
-  const { repo, token, push } = useApp()
+  const { repo, rev, token, push } = useApp()
   const t = ghTarget(repo)
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
@@ -224,19 +229,24 @@ export function CreatePrModal() {
     github.repo(token, t.owner, t.repo).then((r) => setBase((b) => b || r.default_branch)).catch(() => setBase((b) => b || repo.defaultBranch || 'main'))
     git.lastMessage(repo.path).then((m) => setTitle((x) => x || (m?.split('\n')[0] ?? repo.branch ?? '')))
     git.branches(repo.path).then(setBranches).catch(() => {})
-  }, [t?.owner, t?.repo, token, repo])
+  }, [t?.owner, t?.repo, token, repo?.path])
 
+  // The preview stays while it's worked out again; it only clears for another base branch.
+  const shownFor = useRef('')
   useEffect(() => {
     if (!repo || !baseRef) return
     let alive = true
-    setFiles(null)
-    setCheck(null)
+    if (shownFor.current !== baseRef) {
+      shownFor.current = baseRef
+      setFiles(null)
+      setCheck(null)
+    }
     git.compareDiff(repo.path, baseRef, 'HEAD').then((f) => alive && setFiles(f)).catch((e) => alive && setError(errMsg(e)))
     git.mergeCheck(repo.path, 'HEAD', baseRef).then((c) => alive && setCheck(c)).catch(() => {})
     return () => {
       alive = false
     }
-  }, [repo, baseRef])
+  }, [repo?.path, rev, baseRef])
 
   if (!repo || !t || !token) return null
   const bases = branches.filter((b) => b.remote && b.name.startsWith(`${baseRemote}/`)).map((b) => b.name.slice(baseRemote.length + 1))
@@ -244,12 +254,14 @@ export function CreatePrModal() {
     setBusy(true)
     setError(null)
     try {
-      if (!repo.upstream || repo.ahead > 0) await push()
+      // Without the branch on GitHub there's nothing to open a pull request from. The push says why it failed.
+      if ((!repo.upstream || repo.ahead > 0) && !(await push())) return
       const pr = await github.createPull(token, t.owner, t.repo, { title, body, head: t.head, base, draft })
       useApp.getState().toast('ok', `Opened pull request #${pr.number}`)
       window.ramify.openExternal(pr.html_url)
       close()
-      useApp.getState().refresh(true)
+      // The pull request badge and lists look again.
+      useApp.setState((s) => ({ githubRev: s.githubRev + 1 }))
     } catch (e) {
       setError(errMsg(e))
     } finally {
@@ -261,13 +273,14 @@ export function CreatePrModal() {
     <Modal
       title={<>Open a pull request <span className="font-normal text-muted">· {t.owner}/{t.repo}</span></>}
       onClose={close}
+      busy={busy}
       width={tab === 'changes' ? 1000 : 620}
       footer={
         <>
           <label className="mr-auto flex cursor-pointer items-center gap-2 self-center text-[13px]">
             <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} className="accent-[var(--accent)]" /> Draft
           </label>
-          <Button variant="ghost" onClick={close}>Cancel</Button>
+          <Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
           <Button variant="primary" loading={busy} disabled={!title.trim() || !base || n === 0} onClick={create}>Create pull request</Button>
         </>
       }
@@ -334,7 +347,7 @@ export function ForkModal() {
       await git.addRemote(repo.path, 'origin', made.clone_url)
       await git.unsetUpstream(repo.path).catch(() => {})
       await saveSettings({ forkBehavior: { ...settings.forkBehavior, [repo.path]: use } })
-      await refresh(true)
+      await refresh()
       close()
       useApp.getState().toast('ok', `Forked to ${made.full_name}`, `Your copy is now "origin" and the original is "upstream".`)
       await push()
@@ -354,7 +367,7 @@ export function ForkModal() {
       </Modal>
     )
   return (
-    <Modal title="How are you planning to use this fork?" onClose={close} width={480} footer={<><Button variant="ghost" onClick={close}>Cancel</Button><Button variant="primary" loading={busy} onClick={fork}>Continue</Button></>}>
+    <Modal title="How are you planning to use this fork?" onClose={close} busy={busy} width={480} footer={<><Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button><Button variant="primary" loading={busy} onClick={fork}>Continue</Button></>}>
       {[
         { v: 'contribute' as const, icon: <Users size={16} />, title: 'To contribute to the parent project', sub: `Pull requests and issues go to ${gh.owner}/${gh.repo}.` },
         { v: 'own' as const, icon: <User size={16} />, title: 'For my own purposes', sub: 'Pull requests and issues stay in your fork.' }

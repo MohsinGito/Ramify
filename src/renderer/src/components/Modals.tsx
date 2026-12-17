@@ -6,7 +6,8 @@ import { ghTarget } from '../actions'
 import { CherryPickModal, ConflictsModal, CreateTagModal, DeleteBranchModal, MergeModal, SquashModal, StashModal, SwitchBranchModal } from './BranchModals'
 import { ChecksModal, CreatePrModal, ForkModal } from './GitHubModals'
 import { AboutModal, RepoSettingsModal, SettingsModal, ShortcutsModal } from './SettingsModals'
-import { useApp, type Modal as ModalT } from '../store'
+import { inLine, useApp, type Modal as ModalT } from '../store'
+import { overallPercent } from './Toolbar'
 import { Avatar, Button, Field, Input, Modal, Segmented, Spinner, Textarea } from './ui'
 import { cx, errMsg, timeAgo } from '../util'
 
@@ -27,24 +28,34 @@ function CloneModal({ initialUrl }: { initialUrl?: string }) {
   const [url, setUrl] = useState(initialUrl ?? '')
   const [dir, setDir] = useState(settings.cloneDir)
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState('')
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     if (tab === 'github' && token && !repos) github.repos(token).then(setRepos).catch((e) => setError(errMsg(e)))
   }, [tab, token, repos])
+  // Git's own progress line, while the clone runs.
+  useEffect(() => {
+    if (!busy) return
+    const poll = setInterval(() => window.ramify.progress().then(setProgress), 250)
+    return () => {
+      clearInterval(poll)
+      setProgress('')
+    }
+  }, [busy])
 
   const name = useMemo(() => url.trim().replace(/\/+$/, '').split(/[/:]/).pop()?.replace(/\.git$/, '') ?? '', [url])
   const dest = name ? joinPath(dir, name) : ''
   const filtered = (repos ?? []).filter((r) => r.full_name.toLowerCase().includes(q.toLowerCase()))
 
   const clone = async () => {
-    if (!url.trim() || !dest) return
+    if (busy || !url.trim() || !dest) return
     setBusy(true)
     setError(null)
     // "owner/repo" is short for the GitHub repository.
     const full = /^[\w.-]+\/[\w.-]+$/.test(url.trim()) ? `https://github.com/${url.trim().replace(/\.git$/, '')}.git` : url.trim()
     try {
-      await git.clone(full, dest, token)
+      await inLine(() => git.clone(full, dest, token))
       if (dir !== settings.cloneDir) await saveSettings({ cloneDir: dir })
       await addRepo(dest)
       setModal(null)
@@ -60,10 +71,11 @@ function CloneModal({ initialUrl }: { initialUrl?: string }) {
     <Modal
       title="Clone a repository"
       onClose={close}
+      busy={busy}
       width={580}
       footer={
         <>
-          <Button variant="ghost" onClick={close}>Cancel</Button>
+          <Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
           <Button variant="primary" loading={busy} disabled={!url.trim() || !dest} onClick={clone}>
             {busy ? 'Cloning…' : 'Clone'}
           </Button>
@@ -129,6 +141,14 @@ function CloneModal({ initialUrl }: { initialUrl?: string }) {
           </div>
         </Field>
       </div>
+      {busy && (
+        <div className="mt-4">
+          <div className="h-1 overflow-hidden rounded-full bg-raised">
+            <div className="h-full bg-accent transition-[width] duration-300" style={{ width: `${overallPercent(progress) || 0}%` }} />
+          </div>
+          <div className="mt-1.5 truncate font-mono text-[11px] text-faint">{progress.replace(/^remote:\s*/, '').replace(/\s+/g, ' ') || 'Starting…'}</div>
+        </div>
+      )}
       <ErrorText error={error} />
     </Modal>
   )
@@ -157,7 +177,7 @@ function CreateModal({ path }: { path?: string }) {
   }, [token])
 
   const create = async () => {
-    if (!dest) return
+    if (busy || !dest) return
     setBusy(true)
     setError(null)
     try {
@@ -186,9 +206,10 @@ function CreateModal({ path }: { path?: string }) {
     <Modal
       title="Create a new repository"
       onClose={close}
+      busy={busy}
       footer={
         <>
-          <Button variant="ghost" onClick={close}>Cancel</Button>
+          <Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
           <Button variant="primary" loading={busy} disabled={!dest} onClick={create}>Create repository</Button>
         </>
       }
@@ -307,7 +328,7 @@ function AccountModal() {
     )
 
   return (
-    <Modal title="Sign in to GitHub" onClose={close} width={500}>
+    <Modal title="Sign in to GitHub" onClose={close} busy={busy === 'gh' || busy === 'pat'} width={500}>
       <div className="space-y-3">
         {ghToken && (
           <button
@@ -335,7 +356,7 @@ function AccountModal() {
             {settings.githubClientId ? (
               <Button size="sm" loading={busy === 'device' && !device} disabled={!!device} onClick={startDevice}>Continue</Button>
             ) : (
-              <Button size="sm" onClick={() => setModal({ kind: 'settings' })}>Settings</Button>
+              <Button size="sm" onClick={() => setModal({ kind: 'settings', section: 'advanced' })}>Settings</Button>
             )}
           </div>
           {device && (
@@ -440,6 +461,7 @@ function NewIssueModal() {
     try {
       const i = await github.createIssue(token, gh.owner, gh.repo, { title, body })
       useApp.getState().toast('ok', `Created issue #${i.number}`)
+      useApp.setState((s) => ({ githubRev: s.githubRev + 1 }))
       close()
     } catch (e) {
       setError(errMsg(e))
@@ -448,7 +470,7 @@ function NewIssueModal() {
     }
   }
   return (
-    <Modal title={`New issue in ${gh.owner}/${gh.repo}`} onClose={close} width={560} footer={<><Button variant="ghost" onClick={close}>Cancel</Button><Button variant="primary" loading={busy} disabled={!title.trim()} onClick={create}>Create issue</Button></>}>
+    <Modal title={`New issue in ${gh.owner}/${gh.repo}`} onClose={close} busy={busy} width={560} footer={<><Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button><Button variant="primary" loading={busy} disabled={!title.trim()} onClick={create}>Create issue</Button></>}>
       <div className="space-y-3">
         <Field label="Title"><Input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
         <Field label="Description"><Textarea rows={8} value={body} onChange={(e) => setBody(e.target.value)} /></Field>
@@ -484,11 +506,12 @@ function PublishModal() {
     try {
       const gh = await github.createRepo(token, { name, description, private: priv, org })
       await git.addRemote(repo.path, 'origin', gh.clone_url)
-      await useApp.getState().refresh(true)
-      if (!repo.unborn) await useApp.getState().push()
-      useApp.getState().toast('ok', `Published to ${gh.full_name}`)
-      close()
-      useApp.getState().refresh(true)
+      await useApp.getState().refresh()
+      // If the push fails, its own message says why; the repository is on GitHub and can be pushed again.
+      if (repo.unborn || (await useApp.getState().push())) useApp.getState().toast('ok', `Published to ${gh.full_name}`)
+      else useApp.getState().toast('info', `${gh.full_name} is on GitHub, but still empty`, 'Use the Publish branch button to try the push again.')
+      // Unless the push opened another window (the fork offer), this one is done.
+      if (useApp.getState().modal?.kind === 'publish') close()
     } catch (e) {
       setError(errMsg(e))
     } finally {
@@ -496,7 +519,7 @@ function PublishModal() {
     }
   }
   return (
-    <Modal title="Publish to GitHub" onClose={close} footer={<><Button variant="ghost" onClick={close}>Cancel</Button><Button variant="primary" loading={busy} disabled={!name.trim()} onClick={publish}>Publish repository</Button></>}>
+    <Modal title="Publish to GitHub" onClose={close} busy={busy} footer={<><Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button><Button variant="primary" loading={busy} disabled={!name.trim()} onClick={publish}>Publish repository</Button></>}>
       <div className="space-y-3">
         <Field label="Name"><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
         <Field label="Description"><Input value={description} onChange={(e) => setDescription(e.target.value)} /></Field>

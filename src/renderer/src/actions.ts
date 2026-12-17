@@ -1,6 +1,7 @@
 import type { RepoInfo } from '@shared/types'
 import { git, github } from './api'
 import { useApp, type View } from './store'
+import { errMsg } from './util'
 
 /** Where pull requests and issues go: the original project when a fork is set up to contribute. */
 export function ghTarget(repo: RepoInfo | null) {
@@ -13,13 +14,12 @@ export function ghTarget(repo: RepoInfo | null) {
 
 export const ghUrl = (repo: RepoInfo, rest = '') => repo.github && `https://github.com/${repo.github.owner}/${repo.github.repo}${rest}`
 
-/** The open pull request for the current branch, if there is one. */
+/** The open pull request for the current branch, if there is one. Fails when GitHub can't be reached. */
 export async function currentPull(repo: RepoInfo) {
   const { token } = useApp.getState()
   const t = ghTarget(repo)
   if (!token || !t || !repo.branch) return null
-  const list = await github.pulls(token, t.owner, t.repo, 'open', t.head).catch(() => [])
-  return list[0] ?? null
+  return (await github.pulls(token, t.owner, t.repo, 'open', t.head))[0] ?? null
 }
 
 /** Everything the menu bar, shortcuts and command palette can do, by id. */
@@ -89,6 +89,8 @@ export async function openInEditor(path: string) {
 /** Run an action by id. Actions that don't apply right now do nothing. */
 export async function runAction(id: string) {
   const s = useApp.getState()
+  // A shortcut never replaces an open window (and what's typed in it), or acts on a repository that's still opening.
+  if (s.modal || s.opening) return
   const repo = s.repo
   if (VIEWS[id]) {
     if (repo) s.setView(VIEWS[id])
@@ -115,8 +117,8 @@ export async function runAction(id: string) {
       s.setView('changes')
       return s.set({ focusSummary: s.focusSummary + 1 })
     case 'push': return s.push()
-    case 'pull': return s.run('Pull', () => git.pull(path, s.token), 'Pulled latest changes')
-    case 'fetch': return s.run('Fetch', () => git.fetch(path, s.token))
+    case 'pull': return s.run('Pull', () => git.pull(path, s.token), 'Pulled latest changes', true)
+    case 'fetch': return s.run('Fetch', () => git.fetch(path, s.token), undefined, true)
     case 'new-branch': return s.setModal({ kind: 'newBranch' })
     case 'rename-branch': return branch && s.setModal({ kind: 'renameBranch', name: branch })
     case 'delete-branch': return branch && s.setModal({ kind: 'deleteBranch', name: branch })
@@ -130,7 +132,7 @@ export async function runAction(id: string) {
       return s.run(`Update from ${repo.defaultBranch}`, async () => {
         await git.fetch(path, s.token)
         return git.merge(path, target)
-      }, `Updated from ${repo.defaultBranch}`)
+      }, `Updated from ${repo.defaultBranch}`, true)
     }
     case 'compare':
       s.setView('history')
@@ -161,8 +163,12 @@ export async function runAction(id: string) {
     case 'preview-pr': return s.token ? s.setModal({ kind: 'createPr' }) : s.setModal({ kind: 'account' })
     case 'pull-request': {
       if (!s.token) return s.setModal({ kind: 'account' })
-      const pr = await currentPull(repo)
-      return pr ? window.ramify.openExternal(pr.html_url) : s.setModal({ kind: 'createPr' })
+      try {
+        const pr = await currentPull(repo)
+        return pr ? window.ramify.openExternal(pr.html_url) : s.setModal({ kind: 'createPr' })
+      } catch (e) {
+        return s.toast('error', "Couldn't look up the pull request", errMsg(e))
+      }
     }
   }
 }

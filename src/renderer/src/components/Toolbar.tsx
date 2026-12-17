@@ -11,10 +11,11 @@ import { COMMIT_DRAG, dragged } from './HistoryView'
 import { Avatar, Badge, Button, IconButton, Segmented, Spinner, useContextMenu } from './ui'
 import { cx, timeAgo } from '../util'
 
-function BranchRow({ b, active, onClick, onDrop, onHover }: { b: Branch; active: boolean; onClick(): void; onDrop(): void; onHover(): void }) {
+function BranchRow({ id, b, active, onClick, onDrop, onHover }: { id: string; b: Branch; active: boolean; onClick(): void; onDrop(): void; onHover(): void }) {
   const [over, setOver] = useState(false)
   return (
     <button
+      id={id}
       onMouseEnter={onHover}
       onClick={onClick}
       onDragOver={(e) => {
@@ -61,7 +62,7 @@ function PullList({ close }: { close(): void }) {
           key={p.number}
           onClick={() => {
             close()
-            run(`Check out #${p.number}`, () => git.checkoutPr(repo.path, p.number, token), `Checked out pull request #${p.number}`)
+            run(`Check out #${p.number}`, () => git.checkoutPr(repo.path, p.number, token), `Checked out pull request #${p.number}`, true)
           }}
           className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover"
         >
@@ -88,12 +89,14 @@ function BranchPicker() {
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (open && repo) git.branches(repo.path).then(setBranches).catch(() => setBranches([]))
-    if (open) {
-      setQ('')
-      setHi(0)
-    }
-  }, [open, repo, rev])
+    if (open && repo) git.branches(repo.path).then(setBranches).catch(() => {})
+  }, [open, repo?.path, rev])
+  // Start with an empty filter each time the list opens (not when it reloads behind your typing).
+  useEffect(() => {
+    if (!open) return
+    setQ('')
+    setHi(0)
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -120,6 +123,12 @@ function BranchPicker() {
     ].filter((g) => g.items.length)
   }, [branches, q, repo, settings.recentBranches])
   const flat = groups.flatMap((g) => g.items)
+  /** Move the highlight with the keyboard, scrolling it into view. */
+  const move = (to: number) => {
+    const i = Math.max(0, Math.min(to, flat.length - 1))
+    setHi(i)
+    document.getElementById(`branch-row-${i}`)?.scrollIntoView({ block: 'nearest' })
+  }
 
   if (!repo) return null
   const pick = (b: Branch) => {
@@ -175,8 +184,8 @@ function BranchPicker() {
                       setHi(0)
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === 'ArrowDown') setHi((h) => Math.min(h + 1, flat.length - 1))
-                      else if (e.key === 'ArrowUp') setHi((h) => Math.max(h - 1, 0))
+                      if (e.key === 'ArrowDown') move(hi + 1)
+                      else if (e.key === 'ArrowUp') move(hi - 1)
                       else if (e.key === 'Enter' && flat[hi]) pick(flat[hi])
                       else if (e.key === 'Escape') setOpen(false)
                     }}
@@ -204,7 +213,7 @@ function BranchPicker() {
                   <div key={g.title}>
                     <div className="px-2 pt-2 pb-1 text-[11px] font-semibold tracking-wider text-faint uppercase">{g.title}</div>
                     {g.items.map((b) => (
-                      <BranchRow key={(b.remote ? 'r:' : 'l:') + b.name} b={b} active={flat[hi] === b} onHover={() => setHi(flat.indexOf(b))} onClick={() => pick(b)} onDrop={() => copyTo(b)} />
+                      <BranchRow key={(b.remote ? 'r:' : 'l:') + b.name} id={`branch-row-${flat.indexOf(b)}`} b={b} active={flat[hi] === b} onHover={() => setHi(flat.indexOf(b))} onClick={() => pick(b)} onDrop={() => copyTo(b)} />
                     ))}
                   </div>
                 ))}
@@ -235,15 +244,21 @@ function BranchPicker() {
 }
 
 function SyncButton() {
-  const { repo, busy, progress, run, token, setModal, rewritten, settings, confirm, push } = useApp()
+  const { repo, lastFetched, checking, checkFailed, busy, progress, run, token, setModal, rewritten, settings, confirm, push } = useApp()
   const menu = useContextMenu()
+  // Redraw every minute, so "Last fetched 2 minutes ago" keeps counting.
+  const [, setMinute] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setMinute((m) => m + 1), 60_000)
+    return () => clearInterval(timer)
+  }, [])
   if (!repo) return null
   const path = repo.path
   const remote = repo.remote ?? 'origin'
   const tags = settings.unpushedTags[path] ?? []
 
-  const fetch = () => run('Fetch', () => git.fetch(path, token))
-  const pull = () => run('Pull', () => git.pull(path, token), 'Pulled latest changes')
+  const fetch = () => run('Fetch', () => git.fetch(path, token), undefined, true)
+  const pull = () => run('Pull', () => git.pull(path, token), 'Pulled latest changes', true)
   const forcePush = () =>
     confirm('forcePush', {
       title: `Force push to ${remote}?`,
@@ -255,7 +270,7 @@ function SyncButton() {
 
   let icon = <RefreshCw size={15} />
   let title = `Fetch ${remote}`
-  let sub = repo.lastFetched ? `Last fetched ${timeAgo(repo.lastFetched)}` : 'Never fetched'
+  let sub = checking ? 'Checking…' : checkFailed ? "Couldn't check for new commits" : lastFetched ? `Last fetched ${timeAgo(lastFetched)}` : 'Never fetched'
   let action: () => unknown = fetch
   let disabled = false
   if (!repo.remoteUrl) {
@@ -293,24 +308,22 @@ function SyncButton() {
   const isBusy = busy !== null
   // Git's line, e.g. "remote: Receiving objects:  45% (33754/75008), 150.00 MiB | 6.00 MiB/s".
   const step = progress.replace(/^remote:\s*/, '').replace(/\s+/g, ' ')
-  const percent = Number(/(\d+)%/.exec(step)?.[1] ?? NaN)
+  const percent = overallPercent(progress)
   return (
     <div className="flex h-12 border-r border-line">
       <button
         disabled={isBusy || disabled}
         onClick={() => action()}
-        className="relative flex max-w-[320px] min-w-[190px] items-center gap-2.5 px-4 text-left transition-colors hover:bg-hover disabled:opacity-60"
+        className="relative isolate flex max-w-[320px] min-w-[190px] items-center gap-2.5 px-4 text-left transition-colors hover:bg-hover disabled:opacity-60"
       >
+        {isBusy && !isNaN(percent) && (
+          <span className="absolute inset-y-0 left-0 -z-10 bg-accent-soft transition-[width] duration-300" style={{ width: `${percent}%` }} />
+        )}
         {isBusy ? <Spinner size={15} /> : <span className="text-muted">{icon}</span>}
         <div className="min-w-0">
           <div className="truncate text-[13px] font-semibold">{isBusy ? busy : title}</div>
           <div className="truncate text-[11px] text-faint" title={isBusy ? step : undefined}>{isBusy ? step || 'Working…' : sub}</div>
         </div>
-        {isBusy && !isNaN(percent) && (
-          <span className="absolute inset-x-0 bottom-0 h-0.5 bg-line">
-            <span className="block h-full bg-accent transition-[width]" style={{ width: `${percent}%` }} />
-          </span>
-        )}
         {!isBusy && (repo.ahead > 0 || repo.behind > 0) && (
           <span className="ml-auto flex gap-1 font-mono text-[11px]">
             {repo.ahead > 0 && <Badge tone="accent">{repo.ahead}↑</Badge>}
@@ -340,6 +353,23 @@ function SyncButton() {
   )
 }
 
+/** Where each git step sits in the whole job, as [start, share] out of 100, so the bar fills once
+ *  instead of restarting for every step. "remote:" steps happen on a fetch, pull or clone. */
+const STEPS: [RegExp, number, number][] = [
+  [/^remote: Compressing objects/, 0, 10],
+  [/^Receiving objects/, 10, 70],
+  [/^Resolving deltas/, 80, 20],
+  [/^Compressing objects/, 0, 50],
+  [/^Writing objects/, 50, 50]
+]
+
+/** How far the whole fetch, pull, push or clone is, from git's latest progress line. */
+export function overallPercent(line: string): number {
+  const step = STEPS.find(([re]) => re.test(line))
+  const percent = Number(/(\d+)%/.exec(line)?.[1] ?? NaN)
+  return step ? step[1] + (step[2] * percent) / 100 : NaN
+}
+
 /** Sum up a set of checks: how many passed, failed, are still going or were skipped. */
 export function tally(runs: GhCheckRun[]) {
   const done = (r: GhCheckRun) => r.status === 'completed'
@@ -358,31 +388,41 @@ export function CheckIcon({ state, size = 14 }: { state: 'failure' | 'pending' |
 
 /** The current branch's pull request and how its checks are doing, next to the branch name. */
 function ChecksPill() {
-  const { repo, token, rev, setModal, settings } = useApp()
+  const { repo, token, rev, githubRev, setModal, settings } = useApp()
   const [pr, setPr] = useState<GhPull | null>(null)
   const [runs, setRuns] = useState<GhCheckRun[] | null>(null)
   const lastState = useRef<string | null>(null)
   const seenReviews = useRef<number | null>(null)
+  const shownFor = useRef<string | null>(null)
   const t = ghTarget(repo)
 
   useEffect(() => {
-    setPr(null)
-    setRuns(null)
-    lastState.current = null
-    seenReviews.current = null
+    // Keep showing the pill while it reloads; only clear it for another branch or repo.
+    const key = repo ? branchKey(repo) : null
+    if (shownFor.current !== key) {
+      shownFor.current = key
+      setPr(null)
+      setRuns(null)
+      lastState.current = null
+      seenReviews.current = null
+    }
     if (!repo || !token || !t || !repo.branch) return
     let alive = true
     let timer: ReturnType<typeof setTimeout>
     const load = async () => {
-      const p = await currentPull(repo)
+      // When GitHub can't be reached, the pill keeps what it last showed, and looks again later.
+      const answer = await currentPull(repo).then((p) => ({ p }), () => null)
       if (!alive) return
+      if (!answer) return void (timer = setTimeout(load, 300_000))
+      const { p } = answer
       setPr(p)
       if (!p) return
       const [checks, reviews] = await Promise.all([
-        github.checks(token, t, p.head.sha).then((c) => c.check_runs).catch(() => [] as GhCheckRun[]),
+        github.checks(token, t, p.head.sha).then((c) => c.check_runs, () => null),
         github.reviews(token, t, p.number).catch(() => [])
       ])
       if (!alive) return
+      if (!checks) return void (timer = setTimeout(load, 300_000))
       setRuns(checks)
       const state = checks.length ? tally(checks).state : null
       const notify = useApp.getState().settings.notifications
@@ -401,7 +441,7 @@ function ChecksPill() {
       alive = false
       clearTimeout(timer)
     }
-  }, [repo?.branch, repo?.path, token, t?.owner, t?.repo, rev, settings.notifications])
+  }, [repo?.branch, repo?.path, token, t?.owner, t?.repo, rev, githubRev, settings.notifications])
 
   if (!pr) return null
   const state = runs?.length ? tally(runs).state : null

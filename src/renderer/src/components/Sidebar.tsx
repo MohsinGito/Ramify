@@ -19,12 +19,13 @@ export function Sidebar() {
   const [mine, setMine] = useState<GhRepo[]>([])
   const menu = useContextMenu()
 
+  // Loaded at startup and when the list changes (not each time the sidebar opens), so the groups don't jump.
   useEffect(() => {
-    if (open) git.summaries(settings.repos).then(setSummaries).catch(() => {})
-  }, [open, settings.repos])
+    git.summaries(settings.repos).then(setSummaries).catch(() => {})
+  }, [settings.repos])
   useEffect(() => {
-    if (open && token) github.repos(token).then(setMine).catch(() => {})
-  }, [open, token])
+    if (token) github.repos(token).then(setMine).catch(() => {})
+  }, [token])
 
   // Grouped by GitHub owner; repositories not on GitHub go last.
   const groups = useMemo(() => {

@@ -25,6 +25,9 @@ export function splitPath(p: string): { dir: string; name: string } {
   return i < 0 ? { dir: '', name: p } : { dir: p.slice(0, i + 1), name: p.slice(i + 1) }
 }
 
+/** Whether two plain values hold the same data. */
+export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
 export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Deterministic hue for an author/lane so colors are stable. */

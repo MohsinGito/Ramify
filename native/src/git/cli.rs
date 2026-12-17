@@ -205,6 +205,14 @@ pub fn commit(path: &str, message: &str, amend: bool, no_verify: bool) -> Res<St
     git(path, &["rev-parse", "HEAD"])
 }
 
+/// Whether this repository runs its own checks on a commit, so skipping them could let one through.
+pub fn has_commit_hooks(path: &str) -> Res<bool> {
+    let dir = std::path::Path::new(path).join(git(path, &["rev-parse", "--git-path", "hooks"])?);
+    Ok(["pre-commit", "prepare-commit-msg", "commit-msg"]
+        .iter()
+        .any(|hook| dir.join(hook).is_file()))
+}
+
 pub fn fetch(path: &str, token: Option<&str>) -> Res<String> {
     git_auth(path, &["fetch", "--all", "--prune", "--tags"], token)
 }

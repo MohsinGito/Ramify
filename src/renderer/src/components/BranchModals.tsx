@@ -45,11 +45,12 @@ function BranchList({ branches, value, onChange, exclude }: { branches: Branch[]
 }
 
 function useBranches() {
-  const repo = useApp((s) => s.repo)
+  const path = useApp((s) => s.repo?.path)
+  const rev = useApp((s) => s.rev)
   const [branches, setBranches] = useState<Branch[] | null>(null)
   useEffect(() => {
-    if (repo) git.branches(repo.path).then(setBranches).catch(() => setBranches([]))
-  }, [repo])
+    if (path) git.branches(path).then(setBranches).catch(() => setBranches((b) => b ?? []))
+  }, [path, rev])
   return branches
 }
 
@@ -90,25 +91,26 @@ export function SwitchBranchModal({ name, remote }: { name: string; remote: bool
 
 // ─── Merge / squash and merge / rebase ──────────────────────────────────────
 export function MergeModal({ mode: initial, branch: preset }: { mode: 'merge' | 'squash' | 'rebase'; branch?: string }) {
-  const { repo, run, markRewritten, status } = useApp()
+  const { repo, rev, run, markRewritten, status } = useApp()
   const branches = useBranches()
   const [mode, setMode] = useState(initial)
   const [name, setName] = useState<string | null>(preset ?? null)
-  const [check, setCheck] = useState<MergeCheck | null>(null)
-  const [checking, setChecking] = useState(false)
+  const [answer, setAnswer] = useState<{ key: string; check: MergeCheck | null } | null>(null)
 
+  // The answer stays while it's checked again; "Checking…" only shows for a new branch or mode.
+  const key = `${name} ${mode}`
   useEffect(() => {
-    setCheck(null)
     if (!repo || !name) return
     let alive = true
-    setChecking(true)
     // For a rebase, count the current branch's own commits; for a merge, what comes in.
     const c = mode === 'rebase' ? git.mergeCheck(repo.path, 'HEAD', name) : git.mergeCheck(repo.path, name)
-    c.then((r) => alive && setCheck(r)).catch(() => alive && setCheck(null)).finally(() => alive && setChecking(false))
+    c.then((check) => alive && setAnswer({ key, check })).catch(() => alive && setAnswer({ key, check: null }))
     return () => {
       alive = false
     }
-  }, [repo, name, mode])
+  }, [repo?.path, rev, key])
+  const check = answer?.key === key ? answer.check : null
+  const checking = answer?.key !== key
 
   if (!repo?.branch) return null
   const current = repo.branch
@@ -178,15 +180,22 @@ export function DeleteBranchModal({ name }: { name: string }) {
   const remote = b?.upstream?.split('/')[0] ?? null
   const remoteName = b?.upstream?.slice((remote?.length ?? 0) + 1) ?? name
 
-  // GitHub won't let a branch with an open pull request or protection go.
+  // GitHub won't let a branch with an open pull request or protection go. Until it has answered,
+  // the "also delete on GitHub" box can't be ticked.
+  const gh = repo?.github
+  const asks = !!gh && !!token && !!b?.upstream
+  const [answered, setAnswered] = useState(false)
   useEffect(() => {
-    const gh = repo?.github
     if (!gh || !token || !b?.upstream) return
     Promise.all([
       github.pulls(token, gh.owner, gh.repo, 'open', `${gh.owner}:${remoteName}`).catch(() => []),
       github.branch(token, gh, remoteName).catch(() => ({ protected: false }))
-    ]).then(([prs, br]) => setBlocked(prs.length ? `It has an open pull request (#${prs[0].number}).` : br.protected ? "It's protected on GitHub." : null))
-  }, [repo?.github, token, b?.upstream, remoteName, repo])
+    ]).then(([prs, br]) => {
+      setBlocked(prs.length ? `It has an open pull request (#${prs[0].number}).` : br.protected ? "It's protected on GitHub." : null)
+      setAnswered(true)
+    })
+  }, [gh?.owner, gh?.repo, token, b?.upstream, remoteName])
+  const locked = !!blocked || (asks && !answered)
 
   if (!repo) return null
   if (name === repo.defaultBranch)
@@ -207,6 +216,8 @@ export function DeleteBranchModal({ name }: { name: string }) {
       try {
         await git.deleteBranch(repo.path, name, force)
       } catch (e) {
+        // It wasn't deleted, so go back to it rather than leave you on another branch.
+        if (isCurrent) await git.checkout(repo.path, name).catch(() => {})
         if (/not fully merged/.test(errMsg(e))) {
           setUnmerged(`${name} has commits that aren't on any other branch. Deleting it loses them.`)
           return 'unmerged'
@@ -226,10 +237,11 @@ export function DeleteBranchModal({ name }: { name: string }) {
     <Modal
       title={`Delete ${name}?`}
       onClose={close}
+      busy={busy}
       width={460}
       footer={
         <>
-          <Button variant="ghost" onClick={close}>Cancel</Button>
+          <Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
           {unmerged ? (
             <Button variant="danger" loading={busy} onClick={() => go(true)}>Delete anyway</Button>
           ) : (
@@ -242,8 +254,8 @@ export function DeleteBranchModal({ name }: { name: string }) {
         The branch is removed from this computer.{isCurrent && repo.defaultBranch && ` Ramify switches to ${repo.defaultBranch} first.`}
       </p>
       {b?.upstream && (
-        <label className={cx('mt-3 flex items-center gap-2 text-[13px]', blocked ? 'opacity-50' : 'cursor-pointer')}>
-          <input type="checkbox" disabled={!!blocked} checked={alsoRemote && !blocked} onChange={(e) => setAlsoRemote(e.target.checked)} className="accent-[var(--accent)]" />
+        <label className={cx('mt-3 flex items-center gap-2 text-[13px]', locked ? 'opacity-50' : 'cursor-pointer')}>
+          <input type="checkbox" disabled={locked} checked={alsoRemote && !locked} onChange={(e) => setAlsoRemote(e.target.checked)} className="accent-[var(--accent)]" />
           Also delete {remoteName} on {repo.github ? 'GitHub' : remote}
         </label>
       )}
@@ -295,7 +307,7 @@ export function SquashModal({ shas, target }: { shas: string[]; target: string }
       setSummary(all[0]?.summary ?? '')
       setBody(all.slice(1).map((c) => [c.summary, c.body].filter(Boolean).join('\n\n')).concat(all[0]?.body ? [all[0].body] : []).join('\n\n'))
     })
-  }, [repo, shas, target])
+  }, [repo?.path, shas, target])
   if (!repo) return null
   const n = new Set([...shas, target]).size
   const pushed = !!repo.upstream && oldest >= repo.ahead
@@ -361,7 +373,7 @@ export function StashModal({ index }: { index: number }) {
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     if (repo) git.stashDiff(repo.path, index, { ignoreWhitespace: settings.hideWhitespace }).then(setFiles).catch((e) => setError(errMsg(e)))
-  }, [repo, index, settings.hideWhitespace])
+  }, [repo?.path, index, settings.hideWhitespace])
   if (!repo) return null
   return (
     <Modal

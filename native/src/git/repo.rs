@@ -33,6 +33,8 @@ pub struct RepoInfo {
     pub default_branch: Option<String>,
     /// When the remote was last checked (seconds), if ever.
     pub last_fetched: Option<i64>,
+    /// Changes whenever a branch, tag or stash does, so the UI knows when to reload them.
+    pub refs: String,
 }
 
 pub fn open(path: &str) -> Res<Repository> {
@@ -175,7 +177,38 @@ pub fn info(path: &str) -> Res<RepoInfo> {
         upstream_github,
         default_branch,
         last_fetched,
+        refs: refs_fingerprint(&repo),
     })
+}
+
+/// A fingerprint of every branch, tag and stash.
+fn refs_fingerprint(repo: &Repository) -> String {
+    use std::hash::{Hash, Hasher};
+    // One "name target" line per ref.
+    let mut all: Vec<Vec<u8>> = repo
+        .references()
+        .map(|refs| {
+            refs.flatten()
+                .map(|r| {
+                    let target = match r.target() {
+                        Some(oid) => oid.to_string().into_bytes(),
+                        None => r.symbolic_target_bytes().unwrap_or_default().to_vec(),
+                    };
+                    [r.name_bytes(), b" ", &target].concat()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    all.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    all.hash(&mut h);
+    // Only the newest stash is a ref; the rest are in its log.
+    if let Ok(log) = repo.reflog("refs/stash") {
+        for entry in log.iter() {
+            entry.id_new().hash(&mut h);
+        }
+    }
+    format!("{:016x}", h.finish())
 }
 
 /// origin if there is one, else the first remote.

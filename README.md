@@ -16,7 +16,7 @@
 
 ## Features
 
-- **Changes**: stage or unstage files, discard changes, ignore files, unified and split diffs, commit with summary and description, amend, one-click undo
+- **Changes**: tick the files and lines to commit (nothing is staged in Git until you commit), discard changes, ignore files, unified and split diffs, commit with summary and description, amend, one-click undo
 - **History**: commit graph (lanes computed in Rust), search, per-commit diffs, cherry-pick, revert, reset, branch from any commit
 - **Branches**: switch, create, rename, delete, merge, rebase; check out remote branches with tracking
 - **Sync**: fetch, pull, push, publish branch, force-push-with-lease; ahead/behind indicators

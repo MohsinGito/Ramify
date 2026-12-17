@@ -136,22 +136,27 @@ export function Empty({ icon, title, children }: { icon: ReactNode; title: strin
   )
 }
 
-export function Modal({ title, onClose, children, footer, width = 480 }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: number }) {
+/**
+ * A window over the app. It closes with its buttons or Escape, never by a click outside it (that
+ * would throw away what was typed), and not at all while it's `busy`.
+ */
+export function Modal({ title, onClose, children, footer, width = 480, busy }: {
+  title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: number; busy?: boolean
+}) {
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !busy && onClose()
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, busy])
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-[10vh] backdrop-blur-[2px]" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-[10vh] backdrop-blur-[2px]">
       <div
         style={{ width }}
         className="pop-in flex max-h-[80vh] max-w-[92vw] flex-col rounded-xl border border-line bg-panel shadow-2xl shadow-black/40"
-        onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <div className="text-sm font-semibold">{title}</div>
-          <IconButton title="Close" onClick={onClose}>
+          <IconButton title="Close" disabled={busy} onClick={onClose}>
             <X size={15} />
           </IconButton>
         </div>
@@ -184,14 +189,19 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
   }, [x, y])
   useEffect(() => {
     const close = () => onClose()
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    // Escape closes just this menu: it's caught first, so a window underneath stays open.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      onClose()
+    }
     window.addEventListener('mousedown', close)
     window.addEventListener('blur', close)
-    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('mousedown', close)
       window.removeEventListener('blur', close)
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
     }
   }, [onClose])
   return createPortal(
