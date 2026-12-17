@@ -374,7 +374,12 @@ mod tests {
         super::cli::git(&p, &["commit", "-q", "-m", "ignore"]).unwrap();
         super::cli::git(&p, &["branch", "feature/x"]).unwrap();
 
-        let top = std::fs::canonicalize(&p).unwrap();
+        // The top folder as Git spells it (on Windows that isn't how `canonicalize` spells it).
+        let top = git2::Repository::open(&p)
+            .unwrap()
+            .workdir()
+            .unwrap()
+            .to_path_buf();
         let list = super::status::watch_folders(&p).unwrap();
         let has = |d: &str| {
             list.contains(
