@@ -3,7 +3,7 @@
 What changed in each version of Ramify, newest first. Downloads are on the
 [Releases page](https://github.com/MohsinGito/Ramify/releases).
 
-## Unreleased
+## 0.4.0
 
 - On Linux, big projects (games, or ones with a big `node_modules`) keep the Changes list updating live: Ramify now only watches the folders Git cares about. If watching ever can't work, Ramify notes it in its log and checks for changes every few seconds instead.
 - Edits to files like `Cargo.lock` or `yarn.lock` now show up right away.
