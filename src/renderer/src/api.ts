@@ -1,6 +1,6 @@
 import type {
   Branch, Commit, DeviceCode, FileDiff, FileStatus, GhCheckRun, GhIssue, GhJob, GhPull, GhRepo, GhReview, GhRun, GhUser, Identity,
-  ImagePair, Log, MergeCheck, Operation, RepoInfo, RepoSummary, Stash
+  ImagePair, Log, MergeCheck, OpenedRepo, Operation, RepoInfo, RepoSummary, Stash
 } from '@shared/types'
 
 const call = <T>(cmd: string, args: Record<string, unknown> = {}) => window.ramify.invoke<T>(cmd, args)
@@ -10,7 +10,7 @@ export interface DiffView { ignoreWhitespace?: boolean; context?: number }
 
 /** Typed wrapper over the Rust core's commands. */
 export const git = {
-  open: (path: string) => call<RepoInfo>('repo.open', { path }),
+  open: (path: string) => call<OpenedRepo>('repo.open', { path }),
   init: (path: string) => call<RepoInfo>('repo.init', { path }),
   clone: (url: string, path: string, token?: string | null) => call<RepoInfo>('repo.clone', { url, path, token }),
   abort: (path: string) => call<string>('repo.abort', { path }),
@@ -31,7 +31,7 @@ export const git = {
 
   status: (path: string) => call<FileStatus[]>('status', { path }),
   stage: (path: string, files: string[]) => call('index.stage', { path, files }),
-  unstage: (path: string, files: string[]) => call('index.unstage', { path, files }),
+
   stageAll: (path: string) => call('index.stageAll', { path }),
   unstageAll: (path: string) => call('index.unstageAll', { path }),
   /** Make exactly these lines (`-old` / `+new` keys) the ones in the next commit. */
@@ -49,6 +49,8 @@ export const git = {
     call<ImagePair>('diff.image', { path, file, oldFile, oldRev, newRev }),
 
   commit: (path: string, message: string, amend = false, noVerify = false) => call<string>('commit.create', { path, message, amend, noVerify }),
+  /** Whether the repository runs its own checks (hooks) on a commit. */
+  hasCommitHooks: (path: string) => call<boolean>('commit.hasHooks', { path }),
   lastMessage: (path: string) => call<string | null>('commit.lastMessage', { path }),
   undo: (path: string) => call<string>('commit.undo', { path }),
   revert: (path: string, sha: string) => call<string>('commit.revert', { path, sha }),
@@ -103,9 +105,12 @@ export const github = {
   userByLogin: (token: string, login: string) => call<GhUser>('github.userByLogin', { token, login }),
   repos: (token: string) => call<GhRepo[]>('github.repos', { token }),
   repo: (token: string, owner: string, repo: string) => call<GhRepo & { default_branch: string; permissions?: { push: boolean } }>('github.repo', { token, owner, repo }),
-  pulls: (token: string, owner: string, repo: string, state: string, head?: string) => call<GhPull[]>('github.pulls', { token, owner, repo, state, head }),
+  /** `pages` is how many pages of 100 to load. */
+  pulls: (token: string, owner: string, repo: string, state: string, head?: string, pages?: number) =>
+    call<GhPull[]>('github.pulls', { token, owner, repo, state, head, pages }),
   reviews: (token: string, s: Slug, number: number) => call<GhReview[]>('github.reviews', { token, ...s, number }),
-  issues: (token: string, owner: string, repo: string, state: string) => call<GhIssue[]>('github.issues', { token, owner, repo, state }),
+  issues: (token: string, owner: string, repo: string, state: string, pages?: number) =>
+    call<GhIssue[]>('github.issues', { token, owner, repo, state, pages }),
   contributors: (token: string, s: Slug) => call<{ login: string; id: number; avatar_url: string }[]>('github.contributors', { token, ...s }),
   branch: (token: string, s: Slug, branch: string) => call<{ protected: boolean }>('github.branch', { token, ...s, branch }),
   checks: (token: string, s: Slug, ref: string) => call<{ check_runs: GhCheckRun[] }>('github.checks', { token, ...s, ref }),

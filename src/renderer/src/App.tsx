@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { AlertTriangle, Archive, CircleDot, Download, FileDiff, FolderOpen, FolderPlus, GitBranch, GitPullRequest, History } from 'lucide-react'
-import { git } from './api'
 import { addLocal, runAction } from './actions'
 import { applyTheme, useApp, type View } from './store'
 import { Sidebar } from './components/Sidebar'
@@ -12,6 +11,7 @@ import { IssuesView, PullsView } from './components/GitHubViews'
 import { Modals } from './components/Modals'
 import { Palette } from './components/Palette'
 import { Toasts } from './components/Toasts'
+import { UpdatePrompt } from './components/UpdateButton'
 import { Logo } from './components/Logo'
 import { Button, Kbd, Spinner } from './components/ui'
 import { cx } from './util'
@@ -128,14 +128,15 @@ function useBackgroundFetch() {
   const path = useApp((s) => s.repo?.path)
   const remote = useApp((s) => !!s.repo?.remoteUrl)
   const on = useApp((s) => s.settings.backgroundFetch)
+  useEffect(() => window.ramify.onFocus(() => useApp.getState().loadUser()), [])
   useEffect(() => {
     if (!path || !remote || !on) return
     let last = 0
     const fetch = () => {
       const s = useApp.getState()
-      if (s.busy || Date.now() - last < 60_000 || s.repo?.path !== path) return
+      if (Date.now() - last < 60_000 || s.repo?.path !== path) return
       last = Date.now()
-      git.fetch(path, s.token).then(() => s.refresh(true)).catch(() => {})
+      s.check()
     }
     const timer = setInterval(fetch, 5 * 60_000)
     const off = window.ramify.onFocus(fetch)
@@ -148,7 +149,7 @@ function useBackgroundFetch() {
 }
 
 export default function App() {
-  const { ready, init, repo, repoError, settings, view, refresh, modal, setModal, addRepo } = useApp()
+  const { ready, init, repo, repoError, settings, view, refresh, modal, setModal, addRepo, opening } = useApp()
   const [dropping, setDropping] = useState(false)
 
   useEffect(() => {
@@ -195,28 +196,39 @@ export default function App() {
         </div>
       )}
       <Sidebar />
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="relative flex min-w-0 flex-1 flex-col">
         {repo ? (
-          <>
+          // Keyed by repository, so every screen starts fresh in another one.
+          <Fragment key={repo.path}>
             <Toolbar />
             <StateBanner />
             <Tabs />
             <div className="min-h-0 flex-1">
               {view === 'changes' && <ChangesView />}
-              {view === 'history' && <HistoryView />}
+              {/* History stays open behind the other tabs, so coming back finds it as you left it. */}
+              <div className={view === 'history' ? 'h-full' : 'hidden'}>
+                <HistoryView />
+              </div>
               {view === 'branches' && <BranchesView />}
               {view === 'stashes' && <StashesView />}
               {view === 'pulls' && <PullsView />}
               {view === 'issues' && <IssuesView />}
             </div>
-          </>
+          </Fragment>
         ) : repoError && settings.activeRepo ? (
           <RepoMissing />
         ) : (
           <Welcome />
         )}
+        {/* While another repository opens, the old one can't be clicked by mistake. */}
+        {opening && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-bg/70">
+            <Spinner size={22} />
+          </div>
+        )}
       </main>
       <Modals />
+      <UpdatePrompt />
       {modal?.kind === 'palette' && <Palette onClose={() => setModal(null)} />}
       <Toasts />
     </div>

@@ -29,6 +29,7 @@ async fn api(token: &str, method: Method, path: &str, body: Option<Value>) -> Re
     }
     let res = req.send().await?;
     let status = res.status();
+    let wait = rate_limit_wait(res.headers());
     let text = res.text().await?;
     let value: Value = if text.is_empty() {
         Value::Null
@@ -47,12 +48,35 @@ async fn api(token: &str, method: Method, path: &str, body: Option<Value>) -> Re
             .and_then(|e| e.get("message").and_then(Value::as_str))
             .map(|m| format!(" ({m})"))
             .unwrap_or_default();
-        return Err(AppError(match status.as_u16() {
-            401 => "GitHub rejected your token. Sign in again.".into(),
+        return Err(AppError(match (status.as_u16(), wait) {
+            (401, _) => "GitHub rejected your token. Sign in again.".into(),
+            (403 | 429, Some(secs)) => {
+                let mins = secs.div_ceil(60).max(1);
+                format!(
+                    "GitHub is getting too many requests from you. Try again in {mins} minute{}.",
+                    if mins == 1 { "" } else { "s" }
+                )
+            }
             _ => format!("GitHub: {msg}{detail}"),
         }));
     }
     Ok(value)
+}
+
+/// Seconds until GitHub takes requests again, when its request limit is used up.
+fn rate_limit_wait(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let num = |name: &str| headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
+    if let Some(secs) = num("retry-after") {
+        return Some(secs);
+    }
+    if num("x-ratelimit-remaining")? > 0 {
+        return None;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(num("x-ratelimit-reset")?.saturating_sub(now))
 }
 
 async fn get_api(token: &str, path: &str) -> Res<Value> {
@@ -168,7 +192,7 @@ pub async fn dispatch(cmd: &str, a: Value) -> Res<Value> {
             paged(
                 &token()?,
                 &format!("/repos/{}/pulls?state={}{head}", slug()?, enc(&state)),
-                2,
+                opt(&a, "pages")?.unwrap_or(2),
             )
             .await
         }
@@ -298,22 +322,40 @@ pub async fn dispatch(cmd: &str, a: Value) -> Res<Value> {
             .await
         }
         "github.issues" => {
+            // Search, because the plain issues list also counts pull requests.
             let state: String = opt(&a, "state")?.unwrap_or_else(|| "open".into());
-            let all = paged(
-                &token()?,
-                &format!("/repos/{}/issues?state={}", slug()?, enc(&state)),
-                2,
-            )
-            .await?;
-            // The issues endpoint also returns PRs; keep real issues only.
-            let issues: Vec<Value> = all
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|i| i.get("pull_request").is_none())
-                .cloned()
-                .collect();
-            Ok(Value::Array(issues))
+            let mut q = format!(
+                "repo:{}/{} is:issue",
+                get::<String>(&a, "owner")?,
+                get::<String>(&a, "repo")?
+            );
+            if state != "all" {
+                q.push_str(&format!(" state:{state}"));
+            }
+            let token = token()?;
+            let mut all = Vec::new();
+            // GitHub's search stops at 1000 results.
+            for page in 1..=opt(&a, "pages")?.unwrap_or(2).min(10) {
+                let v = get_api(
+                    &token,
+                    &format!(
+                        "/search/issues?q={}&sort=created&order=desc&per_page=100&page={page}",
+                        enc(&q)
+                    ),
+                )
+                .await?;
+                let items = v
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let n = items.len();
+                all.extend(items);
+                if n < 100 {
+                    break;
+                }
+            }
+            Ok(Value::Array(all))
         }
         "github.createPull" => {
             let body = json!({

@@ -14,8 +14,6 @@ pub struct DiffLine {
     pub old_no: Option<u32>,
     pub new_no: Option<u32>,
     pub text: String,
-    /// Working-tree diffs only: whether this changed line is in the next commit.
-    pub staged: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -148,7 +146,6 @@ fn collect(diff: &Diff) -> Res<Vec<FileDiff>> {
                     old_no: line.old_lineno(),
                     new_no: line.new_lineno(),
                     text,
-                    staged: None,
                 });
             }
             fd.hunks.push(Hunk { header, lines });
@@ -231,7 +228,7 @@ pub fn staged_sets(repo: &Repository, file: &str) -> Res<StagedSets> {
     })
 }
 
-/// HEAD → working tree for one file, every changed line marked as in the next commit or not.
+/// HEAD → working tree for one file.
 pub fn working_diff(path: &str, file: &str, view: View) -> Res<Option<FileDiff>> {
     let repo = open(path)?;
     let head = head_tree(&repo);
@@ -254,19 +251,7 @@ pub fn working_diff(path: &str, file: &str, view: View) -> Res<Option<FileDiff>>
     } else {
         repo.diff_tree_to_workdir_with_index(head.as_ref(), Some(&mut o))?
     };
-    let mut fd = collect(&diff)?.into_iter().next();
-    if let Some(fd) = fd
-        .as_mut()
-        .filter(|_| !view.ignore_whitespace && !conflicted)
-    {
-        let sets = staged_sets(&repo, file)?;
-        for line in fd.hunks.iter_mut().flat_map(|h| h.lines.iter_mut()) {
-            if line.kind == "add" || line.kind == "del" {
-                line.staged = Some(sets.is_staged(line.old_no, line.new_no));
-            }
-        }
-    }
-    Ok(fd)
+    Ok(collect(&diff)?.into_iter().next())
 }
 
 fn tree_of<'r>(repo: &'r Repository, rev: &str) -> Option<Tree<'r>> {

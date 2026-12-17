@@ -10,7 +10,13 @@ let state: UpdateState = { kind: 'none' }
 export async function checkForUpdates(): Promise<UpdateState> {
   if (!app.isPackaged || process.env.RAMIFY_DISABLE_UPDATES === '1') return state
   if (state.kind === 'downloading' || state.kind === 'ready') return state
-  await autoUpdater.checkForUpdates().catch((err: unknown) => console.error('[updater]', err))
+  try {
+    await autoUpdater.checkForUpdates()
+  } catch (err) {
+    console.error('[updater]', err)
+    // Only the answer to this check: the Update button keeps showing what it showed.
+    return { kind: 'error', version: '', message: String((err as Error)?.message ?? err) }
+  }
   return state
 }
 

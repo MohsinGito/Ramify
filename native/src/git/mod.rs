@@ -68,10 +68,7 @@ pub fn dispatch(cmd: &str, a: Value) -> Res<Value> {
         // working tree
         "status" => json(status::status(&path()?)?),
         "index.stage" => json(status::stage(&path()?, &get::<Vec<String>>(&a, "files")?)?),
-        "index.unstage" => json(status::unstage(
-            &path()?,
-            &get::<Vec<String>>(&a, "files")?,
-        )?),
+
         "index.stageAll" => json(status::stage_all(&path()?)?),
         "index.unstageAll" => json(status::unstage_all(&path()?)?),
         "index.setLines" => json(status::set_lines(
@@ -89,6 +86,7 @@ pub fn dispatch(cmd: &str, a: Value) -> Res<Value> {
             &get::<Vec<String>>(&a, "lines")?,
         )?),
         "index.ignore" => json(status::ignore(&path()?, &s("pattern")?)?),
+        "watch.folders" => json(status::watch_folders(&path()?)?),
         "conflict.resolve" => json(cli::resolve(&path()?, &s("file")?, &s("side")?)?),
 
         // diffs
@@ -121,6 +119,7 @@ pub fn dispatch(cmd: &str, a: Value) -> Res<Value> {
             opt(&a, "amend")?.unwrap_or(false),
             opt(&a, "noVerify")?.unwrap_or(false),
         )?),
+        "commit.hasHooks" => json(cli::has_commit_hooks(&path()?)?),
         "commit.lastMessage" => json(log::last_message(&path()?)?),
         "commit.undo" => json(cli::git(&path()?, &["reset", "--soft", "HEAD~1"])?),
         "commit.revert" => json(cli::allow_conflicts(
@@ -294,29 +293,17 @@ mod tests {
         let diff = super::diff::working_diff(&p, "a.txt", Default::default())
             .unwrap()
             .unwrap();
-        let changed: Vec<_> = diff
+        let changed = diff
             .hunks
             .iter()
             .flat_map(|h| &h.lines)
-            .filter(|l| l.staged.is_some())
-            .collect();
-        assert_eq!(changed.len(), 3);
-        assert!(changed.iter().all(|l| l.staged == Some(false)));
+            .filter(|l| l.kind != "ctx")
+            .count();
+        assert_eq!(changed, 3);
 
         // Only the new last line goes in.
         super::status::set_lines(&p, "a.txt", &["+5".into()]).unwrap();
         assert_eq!(staged(&p), "1\n2\n3\n4\nfive");
-        let diff = super::diff::working_diff(&p, "a.txt", Default::default())
-            .unwrap()
-            .unwrap();
-        let picked: Vec<_> = diff
-            .hunks
-            .iter()
-            .flat_map(|h| &h.lines)
-            .filter(|l| l.staged == Some(true))
-            .map(|l| l.text.as_str())
-            .collect();
-        assert_eq!(picked, ["five"]);
 
         // Throw away the change to line 2: the file keeps "five" and is otherwise as committed.
         super::status::discard_lines(&p, "a.txt", &["-2".into(), "+2".into()]).unwrap();
@@ -325,6 +312,35 @@ mod tests {
             "1\n2\n3\n4\nfive\n"
         );
         assert_eq!(staged(&p), "1\n2\n3\n4\nfive");
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn fingerprint_follows_branches_and_stashes() {
+        let p = repo("refs");
+        let refs = |p: &str| super::repo::info(p).unwrap().refs;
+        let start = refs(&p);
+        assert_eq!(start, refs(&p));
+        super::cli::git(&p, &["branch", "other"]).unwrap();
+        assert_ne!(start, refs(&p));
+
+        // Dropping an older stash leaves the newest one where it was, and still counts.
+        for text in ["x\n", "y\n"] {
+            std::fs::write(Path::new(&p).join("a.txt"), text).unwrap();
+            super::stash::save(&p, None).unwrap();
+        }
+        let two = refs(&p);
+        super::stash::run(&p, "drop", 1).unwrap();
+        assert_ne!(two, refs(&p));
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn finds_commit_hooks() {
+        let p = repo("hooks");
+        assert!(!super::cli::has_commit_hooks(&p).unwrap());
+        std::fs::write(Path::new(&p).join(".git/hooks/pre-commit"), "#!/bin/sh\n").unwrap();
+        assert!(super::cli::has_commit_hooks(&p).unwrap());
         let _ = std::fs::remove_dir_all(&p);
     }
 
@@ -342,6 +358,52 @@ mod tests {
         super::rewrite::squash(&p, &[sha("HEAD")], &sha("HEAD~1"), "both", false).unwrap();
         assert_eq!(log(&p), "both\nfirst");
         assert!(Path::new(&p).join("b.txt").exists() && Path::new(&p).join("c.txt").exists());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn watches_only_the_folders_git_cares_about() {
+        let p = repo("watch");
+        let mk = |d: &str| std::fs::create_dir_all(Path::new(&p).join(d)).unwrap();
+        for d in ["node_modules/x/y", "build/out", "build/keep", "src/a"] {
+            mk(d);
+        }
+        std::fs::write(Path::new(&p).join(".gitignore"), "node_modules/\nbuild/\n").unwrap();
+        std::fs::write(Path::new(&p).join("build/keep/f.txt"), "f\n").unwrap();
+        super::cli::git(&p, &["add", "-f", ".gitignore", "build/keep/f.txt"]).unwrap();
+        super::cli::git(&p, &["commit", "-q", "-m", "ignore"]).unwrap();
+        super::cli::git(&p, &["branch", "feature/x"]).unwrap();
+
+        let top = std::fs::canonicalize(&p).unwrap();
+        let list = super::status::watch_folders(&p).unwrap();
+        let has = |d: &str| {
+            list.contains(
+                &top.join(d)
+                    .components()
+                    .collect::<std::path::PathBuf>()
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+        for d in [
+            "",
+            "src",
+            "src/a",
+            "build",
+            "build/keep",
+            ".git",
+            ".git/refs/heads/feature",
+        ] {
+            assert!(has(d), "{d} should be watched: {list:?}");
+        }
+        for d in [
+            "node_modules",
+            "node_modules/x",
+            "build/out",
+            ".git/objects",
+        ] {
+            assert!(!has(d), "{d} shouldn't be watched");
+        }
         let _ = std::fs::remove_dir_all(&p);
     }
 }

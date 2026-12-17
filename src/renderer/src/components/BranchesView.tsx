@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, GitBranch, GitBranchPlus, GitMerge, Globe, Pencil, Trash2, GitPullRequestArrow, ArrowRightLeft, Layers, Archive } from 'lucide-react'
 import type { Branch, Stash } from '@shared/types'
 import { git } from '../api'
@@ -6,15 +6,72 @@ import { useApp } from '../store'
 import { Badge, Button, Empty, IconButton, Input, Spinner, useContextMenu } from './ui'
 import { cx, fullDate, shortSha, timeAgo } from '../util'
 
+const keyOf = (b: Branch) => (b.remote ? 'r' : 'l') + b.name
+
+function BranchRow({ b, selected, onSelect, onMenu }: { b: Branch; selected: boolean; onSelect(): void; onMenu(e: React.MouseEvent): void }) {
+  const { repo, setModal, switchBranch } = useApp()
+  const current = repo?.branch
+  const gh = repo?.github
+  return (
+    <div
+      id={`branch-${keyOf(b)}`}
+      onMouseDown={onSelect}
+      onDoubleClick={() => !b.head && switchBranch(b.name, b.remote)}
+      onContextMenu={onMenu}
+      className={cx('group flex h-12 items-center gap-3 border-b border-line/60 px-4', b.head ? 'bg-accent-soft' : selected ? 'bg-hover' : 'hover:bg-hover')}
+    >
+      {b.head ? <Check size={15} className="text-accent" /> : b.remote ? <Globe size={15} className="text-faint" /> : <GitBranch size={15} className="text-faint" />}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className={cx('truncate text-[13px]', b.head && 'font-semibold')}>{b.name}</span>
+          {b.head && <Badge tone="accent">current</Badge>}
+          {b.upstream && <span className="truncate text-[11px] text-faint">→ {b.upstream}</span>}
+        </div>
+        <div className="truncate text-[11px] text-faint">
+          <span className="font-mono">{shortSha(b.sha)}</span> · {b.summary} · <span title={fullDate(b.time)}>{timeAgo(b.time)}</span>
+        </div>
+      </div>
+      {(b.ahead > 0 || b.behind > 0) && (
+        <span className="flex gap-1 font-mono">
+          {b.behind > 0 && <Badge tone="info">↓{b.behind}</Badge>}
+          {b.ahead > 0 && <Badge tone="accent">↑{b.ahead}</Badge>}
+        </span>
+      )}
+      <div className={cx('gap-0.5 group-hover:flex', selected ? 'flex' : 'hidden')}>
+        {!b.head && (
+          <IconButton title="Check out" onClick={() => switchBranch(b.name, b.remote)}>
+            <ArrowRightLeft size={14} />
+          </IconButton>
+        )}
+        {!b.head && current && (
+          <IconButton title={`Merge into ${current}…`} onClick={() => setModal({ kind: 'merge', mode: 'merge', branch: b.name })}>
+            <GitMerge size={14} />
+          </IconButton>
+        )}
+        {!b.remote && gh && b.upstream && (
+          <IconButton
+            title="Open pull request on GitHub"
+            onClick={() => window.ramify.openExternal(`https://github.com/${gh.owner}/${gh.repo}/compare/${encodeURIComponent(b.name)}?expand=1`)}
+          >
+            <GitPullRequestArrow size={14} />
+          </IconButton>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export function BranchesView() {
   const { repo, rev, setModal, switchBranch } = useApp()
   const [branches, setBranches] = useState<Branch[] | null>(null)
   const [q, setQ] = useState('')
+  const [sel, setSel] = useState<string | null>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const menu = useContextMenu()
 
   useEffect(() => {
-    if (repo) git.branches(repo.path).then(setBranches).catch(() => setBranches([]))
-  }, [repo?.path, rev, repo])
+    if (repo) git.branches(repo.path).then(setBranches).catch(() => setBranches((b) => b ?? []))
+  }, [repo?.path, rev])
 
   const [local, remote] = useMemo(() => {
     const f = (branches ?? []).filter((b) => b.name.toLowerCase().includes(q.toLowerCase()))
@@ -43,50 +100,29 @@ export function BranchesView() {
     menu.open(e, items)
   }
 
-  const Row = ({ b }: { b: Branch }) => (
-    <div
-      onDoubleClick={() => !b.head && switchBranch(b.name, b.remote)}
-      onContextMenu={(e) => branchMenu(e, b)}
-      className={cx('group flex h-12 items-center gap-3 border-b border-line/60 px-4', b.head ? 'bg-accent-soft' : 'hover:bg-hover')}
-    >
-      {b.head ? <Check size={15} className="text-accent" /> : b.remote ? <Globe size={15} className="text-faint" /> : <GitBranch size={15} className="text-faint" />}
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className={cx('truncate text-[13px]', b.head && 'font-semibold')}>{b.name}</span>
-          {b.head && <Badge tone="accent">current</Badge>}
-          {b.upstream && <span className="truncate text-[11px] text-faint">→ {b.upstream}</span>}
-        </div>
-        <div className="truncate text-[11px] text-faint">
-          <span className="font-mono">{shortSha(b.sha)}</span> · {b.summary} · <span title={fullDate(b.time)}>{timeAgo(b.time)}</span>
-        </div>
-      </div>
-      {(b.ahead > 0 || b.behind > 0) && (
-        <span className="flex gap-1 font-mono">
-          {b.behind > 0 && <Badge tone="info">↓{b.behind}</Badge>}
-          {b.ahead > 0 && <Badge tone="accent">↑{b.ahead}</Badge>}
-        </span>
-      )}
-      <div className="hidden gap-0.5 group-hover:flex">
-        {!b.head && (
-          <IconButton title="Check out" onClick={() => switchBranch(b.name, b.remote)}>
-            <ArrowRightLeft size={14} />
-          </IconButton>
-        )}
-        {!b.head && current && (
-          <IconButton title={`Merge into ${current}…`} onClick={() => setModal({ kind: 'merge', mode: 'merge', branch: b.name })}>
-            <GitMerge size={14} />
-          </IconButton>
-        )}
-        {!b.remote && repo.github && b.upstream && (
-          <IconButton
-            title="Open pull request on GitHub"
-            onClick={() => window.ramify.openExternal(`https://github.com/${repo.github!.owner}/${repo.github!.repo}/compare/${encodeURIComponent(b.name)}?expand=1`)}
-          >
-            <GitPullRequestArrow size={14} />
-          </IconButton>
-        )}
-      </div>
-    </div>
+  // Up and Down move through the branches, Enter switches to the selected one.
+  const all = [...local, ...remote]
+  const onKey = (e: React.KeyboardEvent) => {
+    const i = all.findIndex((b) => keyOf(b) === sel)
+    if (e.key === 'Enter' && all[i] && !all[i].head) return switchBranch(all[i].name, all[i].remote)
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    e.preventDefault()
+    const next = all[Math.max(0, Math.min(all.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]
+    if (!next) return
+    setSel(keyOf(next))
+    document.getElementById(`branch-${keyOf(next)}`)?.scrollIntoView({ block: 'nearest' })
+  }
+  const row = (b: Branch) => (
+    <BranchRow
+      key={keyOf(b)}
+      b={b}
+      selected={sel === keyOf(b)}
+      onSelect={() => {
+        listRef.current?.focus({ preventScroll: true })
+        setSel(keyOf(b))
+      }}
+      onMenu={(e) => branchMenu(e, b)}
+    />
   )
 
   return (
@@ -98,7 +134,7 @@ export function BranchesView() {
           <GitBranchPlus size={14} /> New branch
         </Button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={listRef} tabIndex={0} onKeyDown={onKey} className="min-h-0 flex-1 overflow-y-auto outline-none">
         {!branches && (
           <div className="flex justify-center p-6">
             <Spinner />
@@ -106,9 +142,9 @@ export function BranchesView() {
         )}
         {branches && branches.length === 0 && <Empty icon={<GitBranch size={20} />} title="No branches yet">Make a first commit to create your first branch.</Empty>}
         {local.length > 0 && <div className="px-4 pt-4 pb-1 text-[11px] font-semibold tracking-wider text-faint uppercase">Local · {local.length}</div>}
-        {local.map((b) => <Row key={'l' + b.name} b={b} />)}
+        {local.map(row)}
         {remote.length > 0 && <div className="px-4 pt-5 pb-1 text-[11px] font-semibold tracking-wider text-faint uppercase">Remote · {remote.length}</div>}
-        {remote.map((b) => <Row key={'r' + b.name} b={b} />)}
+        {remote.map(row)}
       </div>
       {menu.node}
     </div>
@@ -121,8 +157,8 @@ export function StashesView() {
   const [msg, setMsg] = useState('')
 
   useEffect(() => {
-    if (repo) git.stashes(repo.path).then(setStashes).catch(() => setStashes([]))
-  }, [repo?.path, rev, status.length, repo])
+    if (repo) git.stashes(repo.path).then(setStashes).catch(() => setStashes((s) => s ?? []))
+  }, [repo?.path, rev])
 
   if (!repo) return null
   return (

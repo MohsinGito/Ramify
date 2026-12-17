@@ -1,16 +1,6 @@
-import { useEffect, useState } from 'react'
 import { ArrowDown, RotateCw, AlertTriangle } from 'lucide-react'
-import type { UpdateState } from '@shared/types'
+import { useApp } from '../store'
 import { Button, Modal } from './ui'
-
-function useUpdate(): UpdateState {
-  const [state, setState] = useState<UpdateState>({ kind: 'none' })
-  useEffect(() => {
-    window.ramify.update.get().then(setState).catch(() => {})
-    return window.ramify.update.on(setState)
-  }, [])
-  return state
-}
 
 /** A small download ring, filled to `percent`. */
 function Ring({ percent }: { percent: number }) {
@@ -37,12 +27,10 @@ function Ring({ percent }: { percent: number }) {
 
 /**
  * Shown only when a new version is out: Update downloads it (never on its own), a ring shows the
- * download, then a prompt offers the restart. After "Later", the button offers the restart until
- * the app quits (which installs it too).
+ * download, then Restart asks before restarting. The app's quit installs a downloaded update too.
  */
 export function UpdateButton() {
-  const state = useUpdate()
-  const [later, setLater] = useState<string | null>(null)
+  const state = useApp((s) => s.update)
   if (state.kind === 'none') return null
 
   if (state.kind === 'available' || state.kind === 'error')
@@ -64,29 +52,34 @@ export function UpdateButton() {
       </span>
     )
 
-  const install = () => window.ramify.update.install()
   return (
-    <>
-      <Button size="sm" variant="primary" title={`Ramify ${state.version} is downloaded`} onClick={() => setLater(null)}>
-        <RotateCw size={13} /> Restart
-      </Button>
-      {later !== state.version && (
-        <Modal
-          title={`Ramify ${state.version} is ready`}
-          onClose={() => setLater(state.version)}
-          width={400}
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setLater(state.version)}>Later</Button>
-              <Button variant="primary" onClick={install}>
-                <RotateCw size={14} /> Restart now
-              </Button>
-            </>
-          }
-        >
-          <p className="text-[13px] text-muted">Restart now to update, or it installs the next time you quit Ramify.</p>
-        </Modal>
-      )}
-    </>
+    <Button size="sm" variant="primary" title={`Ramify ${state.version} is downloaded`} onClick={() => useApp.setState({ updateLater: null })}>
+      <RotateCw size={13} /> Restart
+    </Button>
+  )
+}
+
+/** "Restart now?" once an update has downloaded. After Later it stays away until Restart is clicked. */
+export function UpdatePrompt() {
+  const state = useApp((s) => s.update)
+  const later = useApp((s) => s.updateLater)
+  if (state.kind !== 'ready' || later === state.version) return null
+  const notNow = () => useApp.setState({ updateLater: state.version })
+  return (
+    <Modal
+      title={`Ramify ${state.version} is ready`}
+      onClose={notNow}
+      width={400}
+      footer={
+        <>
+          <Button variant="ghost" onClick={notNow}>Later</Button>
+          <Button variant="primary" onClick={() => window.ramify.update.install()}>
+            <RotateCw size={14} /> Restart now
+          </Button>
+        </>
+      }
+    >
+      <p className="text-[13px] text-muted">Restart now to update, or it installs the next time you quit Ramify.</p>
+    </Modal>
   )
 }

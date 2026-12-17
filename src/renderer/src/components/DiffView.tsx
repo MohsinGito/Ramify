@@ -16,6 +16,8 @@ const isChange = (l: DiffLine) => l.kind === 'add' || l.kind === 'del'
 
 /** Ticking and throwing away single lines (the Changes screen only). */
 export interface Picking {
+  /** Whether this changed line is ticked for the next commit. */
+  picked(key: string): boolean
   toggle(keys: string[], on: boolean): void
   discard(keys: string[], what: string): void
 }
@@ -59,32 +61,30 @@ interface PickState {
   menu(l: DiffLine | null, block: string[], e: React.MouseEvent): void
 }
 
-/** Click, drag and right-click handling for line picking, with the drag shown before it's saved. */
-function usePickState(diff: FileDiff, picking?: Picking): { pick: PickState | null; node: React.ReactNode } {
-  const [drag, setDrag] = useState<{ on: boolean; keys: Set<string> } | null>(null)
+type Picked = { on: boolean; keys: Set<string> }
+
+/** Click, drag and right-click handling for line picking. */
+function usePickState(picking?: Picking): { pick: PickState | null; node: React.ReactNode } {
+  const [drag, setDrag] = useState<Picked | null>(null)
   const dragRef = useRef(drag)
   dragRef.current = drag
+  const pickingRef = useRef(picking)
+  pickingRef.current = picking
   const menu = useContextMenu()
-  const staged = useMemo(() => {
-    const m = new Map<string, boolean>()
-    for (const h of diff.hunks) for (const l of h.lines) if (isChange(l)) m.set(lineKey(l), !!l.staged)
-    return m
-  }, [diff])
 
   useEffect(() => {
     if (!drag) return
     const up = () => {
       const d = dragRef.current
       setDrag(null)
-      if (d && picking) picking.toggle([...d.keys], d.on)
+      if (d) pickingRef.current?.toggle([...d.keys], d.on)
     }
     window.addEventListener('mouseup', up)
     return () => window.removeEventListener('mouseup', up)
-  }, [drag, picking])
+  }, [drag])
 
-  const canPick = !!picking && diff.hunks.some((h) => h.lines.some((l) => l.staged !== null && isChange(l)))
-  if (!picking || !canPick) return { pick: null, node: null }
-  const isPicked = (k: string) => (drag?.keys.has(k) ? drag.on : !!staged.get(k))
+  if (!picking) return { pick: null, node: null }
+  const isPicked = (k: string) => (drag?.keys.has(k) ? drag.on : picking.picked(k))
   return {
     node: menu.node,
     pick: {
@@ -307,16 +307,18 @@ function Picture({ data, file, label }: { data: string | null; file: string; lab
 }
 
 function ImageDiff({ diff, revs }: { diff: FileDiff; revs: Revs }) {
-  const repo = useApp((s) => s.repo)
+  const path = useApp((s) => s.repo?.path)
+  // A picture in the working folder can change at any time, so it's read again after each refresh.
+  const tick = useApp((s) => (revs.newRev === null ? s.tick : 0))
   const [pair, setPair] = useState<ImagePair | null>(null)
   useEffect(() => {
-    if (!repo) return
+    if (!path) return
     let alive = true
-    git.image(repo.path, diff.path, diff.oldPath, revs.oldRev, revs.newRev).then((p) => alive && setPair(p)).catch(() => alive && setPair({ old: null, new: null }))
+    git.image(path, diff.path, diff.oldPath, revs.oldRev, revs.newRev).then((p) => alive && setPair((old) => (old && old.old === p.old && old.new === p.new ? old : p))).catch(() => alive && setPair({ old: null, new: null }))
     return () => {
       alive = false
     }
-  }, [repo, diff.path, diff.oldPath, revs.oldRev, revs.newRev])
+  }, [path, diff.path, diff.oldPath, revs.oldRev, revs.newRev, tick])
   if (!pair) return <div className="flex justify-center p-8"><Spinner /></div>
   return (
     <div className="flex gap-4 p-4">
@@ -334,7 +336,7 @@ export function DiffBody({ diff, picking, revs, onExpand, onExpandAll }: {
   onExpandAll?: () => void
 }) {
   const { diffMode: mode, tabSize } = useApp((s) => s.settings)
-  const { pick, node } = usePickState(diff, picking)
+  const { pick, node } = usePickState(picking)
   const menu = useContextMenu()
   if (diff.binary && revs && IMAGE.test(diff.path)) return <ImageDiff diff={diff} revs={revs} />
   if (diff.binary)
